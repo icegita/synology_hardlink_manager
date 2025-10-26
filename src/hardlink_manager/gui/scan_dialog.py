@@ -1,5 +1,5 @@
 """
-Hardlink scan progress dialog
+Hardlink scan progress dialog (修复版 - 确保开始按钮可用)
 """
 
 import tkinter as tk
@@ -11,14 +11,6 @@ class ScanDialog(tk.Toplevel):
     """全盘扫描进度对话框"""
     
     def __init__(self, parent, hardlink_detector, logger=None):
-        """
-        初始化扫描对话框
-        
-        Args:
-            parent: 父窗口
-            hardlink_detector: 硬链接检测器
-            logger: 日志记录器
-        """
         super().__init__(parent)
         
         self.detector = hardlink_detector
@@ -42,7 +34,7 @@ class ScanDialog(tk.Toplevel):
     def _setup_window(self):
         """设置窗口属性"""
         self.title("扫描硬链接")
-        self.geometry("600x400")
+        self.geometry("600x450")
         self.resizable(False, False)
         
         # 居中显示
@@ -130,27 +122,30 @@ class ScanDialog(tk.Toplevel):
         self.cancel_btn = ttk.Button(button_frame, text="取消",
                                      command=self._cancel, width=12)
         self.cancel_btn.pack(side='left')
+        self.cancel_btn.state(['disabled'])
         
         self.close_btn = ttk.Button(button_frame, text="关闭",
                                     command=self.destroy, width=12)
         self.close_btn.pack(side='right')
-        self.close_btn.state(['disabled'])
         
         # 绑定关闭事件
         self.protocol("WM_DELETE_WINDOW", self._on_closing)
     
     def _browse_output(self):
         """浏览输出路径"""
-        # 注意：这里只是输入路径，实际文件在远程服务器
-        path = filedialog.asksaveasfilename(
-            title="选择输出CSV路径",
-            defaultextension=".csv",
-            filetypes=[("CSV文件", "*.csv"), ("所有文件", "*.*")]
+        current_path = self.output_entry.get()
+        
+        # 简单的输入对话框
+        new_path = tk.simpledialog.askstring(
+            "输出路径",
+            "请输入远程服务器上的CSV文件路径:",
+            initialvalue=current_path,
+            parent=self
         )
         
-        if path:
+        if new_path:
             self.output_entry.delete(0, 'end')
-            self.output_entry.insert(0, path)
+            self.output_entry.insert(0, new_path)
     
     def _log(self, message: str):
         """添加日志"""
@@ -194,6 +189,9 @@ class ScanDialog(tk.Toplevel):
         self._log(f"最小文件大小: {min_size} MB")
         self._log(f"输出路径: {output_path}")
         self._log("=" * 50)
+        
+        if self.logger:
+            self.logger.info(f"开始全盘扫描: {scan_path}")
         
         # 启动扫描线程
         self.scan_thread = threading.Thread(
@@ -243,15 +241,18 @@ class ScanDialog(tk.Toplevel):
         total_files = result.get('total_files', 0)
         hardlinked_files = result.get('hardlinked_files', 0)
         
-        self.status_label.config(text="扫描完成！")
+        self.status_label.config(text="扫描完成!")
         self.detail_label.config(text="")
         
         self._log("=" * 50)
-        self._log(f"扫描完成！")
+        self._log(f"扫描完成!")
         self._log(f"找到 {total_files} 个大文件")
         self._log(f"其中 {hardlinked_files} 个有硬链接")
         self._log(f"CSV报告已保存")
         self._log("=" * 50)
+        
+        if self.logger:
+            self.logger.success(f"扫描完成: {total_files} 个文件, {hardlinked_files} 个有硬链接")
         
         # 更新按钮状态
         self.cancel_btn.state(['disabled'])
@@ -259,7 +260,7 @@ class ScanDialog(tk.Toplevel):
         
         messagebox.showinfo(
             "扫描完成",
-            f"扫描完成！\n\n"
+            f"扫描完成!\n\n"
             f"找到 {total_files} 个大文件\n"
             f"其中 {hardlinked_files} 个有硬链接\n\n"
             f"CSV报告已保存到:\n{self.output_entry.get()}",
@@ -278,6 +279,9 @@ class ScanDialog(tk.Toplevel):
         self._log(f"扫描失败: {error}")
         self._log("=" * 50)
         
+        if self.logger:
+            self.logger.error(f"扫描失败: {error}")
+        
         # 恢复UI状态
         self.start_btn.state(['!disabled'])
         self.cancel_btn.state(['disabled'])
@@ -291,17 +295,20 @@ class ScanDialog(tk.Toplevel):
     def _cancel(self):
         """取消扫描"""
         if self.is_scanning:
-            # 注意：线程无法强制终止，只能等待完成
+            # 注意:线程无法强制终止,只能等待完成
             self._log("正在取消扫描...")
             self.status_label.config(text="正在取消...")
             self.cancel_btn.state(['disabled'])
+            
+            if self.logger:
+                self.logger.warning("用户取消扫描")
     
     def _on_closing(self):
         """窗口关闭"""
         if self.is_scanning:
             result = messagebox.askyesno(
                 "确认",
-                "扫描正在进行中，确定要关闭吗？",
+                "扫描正在进行中,确定要关闭吗?",
                 parent=self
             )
             if not result:

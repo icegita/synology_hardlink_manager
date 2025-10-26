@@ -1,5 +1,5 @@
 """
-Toolbar with navigation and breadcrumb
+Toolbar with navigation (修复版 - 移除面包屑,添加转到按钮)
 """
 
 import tkinter as tk
@@ -12,17 +12,6 @@ class Toolbar(ttk.Frame):
     
     def __init__(self, parent, on_back=None, on_forward=None, on_up=None,
                  on_refresh=None, on_path_change=None):
-        """
-        初始化工具栏
-        
-        Args:
-            parent: 父容器
-            on_back: 后退回调
-            on_forward: 前进回调
-            on_up: 上级目录回调
-            on_refresh: 刷新回调
-            on_path_change: 路径变更回调
-        """
         super().__init__(parent)
         
         self.on_back = on_back
@@ -73,25 +62,27 @@ class Toolbar(ttk.Frame):
         
         # 地址栏输入框
         self.path_entry = ttk.Entry(path_frame)
-        self.path_entry.pack(side='left', fill='x', expand=True)
+        self.path_entry.pack(side='left', fill='x', expand=True, padx=2)
         self.path_entry.bind('<Return>', self._on_path_entry_return)
         self.path_entry.bind('<Control-l>', lambda e: self.path_entry.focus_set())
+        
+        # 转到按钮
+        self.go_btn = ttk.Button(path_frame, text="转到", width=6,
+                                 command=self._on_go_click)
+        self.go_btn.pack(side='left', padx=2)
     
     def _update_button_states(self):
         """更新按钮状态"""
-        # 后退按钮
         if len(self.history_back) > 0:
             self.back_btn.state(['!disabled'])
         else:
             self.back_btn.state(['disabled'])
         
-        # 前进按钮
         if len(self.history_forward) > 0:
             self.forward_btn.state(['!disabled'])
         else:
             self.forward_btn.state(['disabled'])
         
-        # 上级按钮
         if self.current_path and self.current_path != '/':
             self.up_btn.state(['!disabled'])
         else:
@@ -100,11 +91,9 @@ class Toolbar(ttk.Frame):
     def _on_back_click(self):
         """后退按钮点击"""
         if len(self.history_back) > 0:
-            # 当前路径加入前进历史
             if self.current_path:
                 self.history_forward.append(self.current_path)
             
-            # 从后退历史取出路径
             path = self.history_back.pop()
             self.current_path = path
             self.path_entry.delete(0, tk.END)
@@ -118,11 +107,9 @@ class Toolbar(ttk.Frame):
     def _on_forward_click(self):
         """前进按钮点击"""
         if len(self.history_forward) > 0:
-            # 当前路径加入后退历史
             if self.current_path:
                 self.history_back.append(self.current_path)
             
-            # 从前进历史取出路径
             path = self.history_forward.pop()
             self.current_path = path
             self.path_entry.delete(0, tk.END)
@@ -138,7 +125,6 @@ class Toolbar(ttk.Frame):
         if not self.current_path or self.current_path == '/':
             return
         
-        # 计算上级目录
         parent_path = '/'.join(self.current_path.rstrip('/').split('/')[:-1])
         if not parent_path:
             parent_path = '/'
@@ -155,6 +141,10 @@ class Toolbar(ttk.Frame):
     
     def _on_path_entry_return(self, event):
         """地址栏回车"""
+        self._on_go_click()
+    
+    def _on_go_click(self):
+        """转到按钮点击"""
         path = self.path_entry.get().strip()
         if path and path != self.current_path:
             self.navigate_to(path, add_to_history=True)
@@ -163,16 +153,10 @@ class Toolbar(ttk.Frame):
                 self.on_path_change(path)
     
     def navigate_to(self, path: str, add_to_history: bool = True):
-        """
-        导航到指定路径
-        
-        Args:
-            path: 目标路径
-            add_to_history: 是否添加到历史记录
-        """
+        """导航到指定路径"""
         if add_to_history and self.current_path and self.current_path != path:
             self.history_back.append(self.current_path)
-            self.history_forward.clear()  # 清空前进历史
+            self.history_forward.clear()
         
         self.current_path = path
         self.path_entry.delete(0, tk.END)

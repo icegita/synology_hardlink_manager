@@ -1,5 +1,5 @@
 """
-Main application window (完全重写版本)
+Main application window (终极修复版)
 """
 
 import tkinter as tk
@@ -14,7 +14,6 @@ from .file_list import FileList
 from .log_panel import LogPanel
 from .context_menu import ContextMenu
 from .hardlink_detail_dialog import HardlinkDetailDialog
-from .delete_confirm_dialog import DeleteConfirmDialog
 from .scan_dialog import ScanDialog
 
 
@@ -22,7 +21,6 @@ class MainWindow:
     """主窗口"""
     
     def __init__(self):
-        """初始化主窗口"""
         self.root = tk.Tk()
         self.root.title("Synology Hardlink Manager")
         
@@ -41,29 +39,23 @@ class MainWindow:
         # 初始化主题管理器
         self.theme_manager = ThemeManager(self.root)
         
-        # 设置窗口
         self._setup_window()
-        
-        # 创建界面
         self._create_menu()
         self._create_widgets()
         self._setup_layout()
         
-        # 应用主题
         theme_name = self.config.get('UI', 'theme', 'dark')
         self.theme_manager.apply_theme(theme_name)
         
-        # 绑定快捷键
         self._bind_shortcuts()
-        
-        # 绑定关闭事件
         self.root.protocol("WM_DELETE_WINDOW", self._on_closing)
-        
-        # 启动后自动连接
         self.root.after(100, self._auto_connect)
+
+        # 测试日志
+        self.root.after(500, lambda: self.logger.info("程序启动完成"))
+        self.root.after(1000, lambda: self.logger.success("日志系统测试"))   
     
     def _setup_window(self):
-        """设置窗口属性"""
         width = self.config.get_int('UI', 'window_width', 1000)
         height = self.config.get_int('UI', 'window_height', 650)
         
@@ -76,7 +68,6 @@ class MainWindow:
         self.root.minsize(800, 550)
     
     def _create_menu(self):
-        """创建菜单栏"""
         menubar = tk.Menu(self.root)
         
         file_menu = tk.Menu(menubar, tearoff=0)
@@ -115,7 +106,6 @@ class MainWindow:
         self.root.config(menu=menubar)
     
     def _create_widgets(self):
-        """创建界面组件"""
         self.toolbar = Toolbar(
             self.root,
             on_back=self._on_back,
@@ -137,13 +127,14 @@ class MainWindow:
         self.file_list = FileList(
             self.main_paned,
             self.file_manager,
+            self.hardlink_detector,
             cache_manager=self.cache,
             logger=self.logger,
             on_double_click=self._on_file_double_click,
             on_selection_change=self._on_file_selection_change
         )
         
-        self.log_panel = LogPanel(self.root, self.logger)
+        self.log_panel = LogPanel(self.root, self.logger, min_height=60)
         
         self.status_bar = ttk.Frame(self.root)
         self.status_label = ttk.Label(self.status_bar, text="就绪")
@@ -154,32 +145,41 @@ class MainWindow:
         
         self.theme_manager.register_callback(self._on_theme_change)
         
+        # 创建右键菜单(删除属性选项)
         self.context_menu = ContextMenu(self.root, {
             'copy': self._copy_files,
             'cut': self._cut_files,
             'paste': self._paste_files,
             'delete': self._delete_files,
             'rename': self._rename_file,
-            'query_hardlinks': self._query_hardlinks,
+            'hardlink_detail': self._show_hardlink_detail,  # 改名
             'paste_hardlink': self._paste_hardlink,
             'new_folder': self._new_folder,
-            'properties': self._show_properties,
             'get_state': self._get_menu_state,
         })
         
         self.file_list.set_context_menu(self.context_menu)
     
     def _setup_layout(self):
-        """布局界面"""
         self.toolbar.pack(side='top', fill='x', padx=5, pady=5)
+        
         self.main_paned.pack(side='top', fill='both', expand=True, padx=5)
         self.main_paned.add(self.directory_tree, weight=1)
         self.main_paned.add(self.file_list, weight=3)
+        
+        self.root.after(100, lambda: self._set_paned_minsize())
+        
         self.log_panel.pack(side='top', fill='x', padx=5, pady=(5, 0))
         self.status_bar.pack(side='bottom', fill='x', pady=(5, 0))
     
+    def _set_paned_minsize(self):
+        try:
+            self.main_paned.paneconfig(self.directory_tree, minsize=150)
+            self.main_paned.paneconfig(self.file_list, minsize=400)
+        except:
+            pass
+    
     def _bind_shortcuts(self):
-        """绑定快捷键"""
         self.root.bind('<Control-o>', lambda e: self._show_connection_dialog())
         self.root.bind('<Control-q>', lambda e: self._on_closing())
         self.root.bind('<F5>', lambda e: self._refresh())
@@ -190,19 +190,16 @@ class MainWindow:
         self.root.bind('<F2>', lambda e: self._rename_file())
         self.root.bind('<Control-n>', lambda e: self._new_folder())
         self.root.bind('<Control-a>', lambda e: self._select_all())
-        self.root.bind('<Control-h>', lambda e: self._query_hardlinks())
     
     def _auto_connect(self):
-        """自动连接"""
         self._show_connection_dialog()
     
     def _show_connection_dialog(self):
-        """显示连接对话框"""
         dialog = ConnectionDialog(self.root, self.config, self.ssh, self.logger)
         result, conn_info = dialog.show()
         
         if result and conn_info:
-            self.logger.info("正在连接...")
+            self.logger.info("正在连接到服务器...")
             success, message = self.ssh.connect(
                 conn_info['host'],
                 conn_info['port'],
@@ -213,39 +210,25 @@ class MainWindow:
             if success:
                 self.connection_label.config(text=f"已连接: {conn_info['host']}")
                 default_path = self.config.get('Settings', 'default_path', '/volume1')
-                self.logger.info(f"正在加载目录: {default_path}")
                 self.root.after(100, lambda: self._load_path(default_path))
             else:
                 messagebox.showerror("连接失败", message, parent=self.root)
     
     def _disconnect(self):
-        """断开连接"""
         self.ssh.disconnect()
         self.connection_label.config(text="未连接")
         self.logger.info("已断开连接")
     
     def _load_path(self, path: str):
-        """加载指定路径"""
-        if self.logger:
-            self.logger.info(f"开始加载路径: {path}")
-        
         try:
             self.toolbar.navigate_to(path, add_to_history=True)
             
             if not self.directory_tree.tree.get_children():
-                if self.logger:
-                    self.logger.info("首次加载，初始化目录树...")
                 root_path = '/' + path.strip('/').split('/')[0]
                 self.directory_tree.load_root(root_path)
             
-            if self.logger:
-                self.logger.info("开始加载文件列表...")
-            
             self.file_list.load_directory(path)
             self.status_label.config(text=f"当前路径: {path}")
-            
-            if self.logger:
-                self.logger.success("路径加载完成")
             
         except Exception as e:
             error_msg = f"加载路径失败: {str(e)}"
@@ -254,38 +237,30 @@ class MainWindow:
             messagebox.showerror("错误", error_msg, parent=self.root)
     
     def _on_directory_select(self, path: str):
-        """目录树选择回调"""
         self._load_path(path)
     
     def _on_file_double_click(self, file_info: dict):
-        """文件双击回调"""
+        """双击文件夹进入,文件双击已在file_list中处理"""
         if file_info['type'] == 'directory':
             self._load_path(file_info['path'])
-        else:
-            self._show_hardlink_detail(file_info)
     
-    def _show_hardlink_detail(self, file_info: dict):
-        """显示硬链接详情"""
-        if file_info['nlink'] <= 1:
-            messagebox.showinfo("提示", 
-                              f"文件 '{file_info['name']}' 没有其他硬链接",
-                              parent=self.root)
+    def _show_hardlink_detail(self):
+        """显示硬链接详情(从右键菜单调用)"""
+        selected_items = self.file_list.get_selected_items()
+        if not selected_items or len(selected_items) != 1:
             return
         
-        if file_info.get('inode', 0) == 0:
-            self.logger.info(f"获取文件inode: {file_info['name']}")
-            inode = self.hardlink_detector.get_inode(file_info['path'])
-            if not inode:
-                messagebox.showerror("错误", "无法获取文件inode", parent=self.root)
-                return
-            file_info['inode'] = inode
+        item_id = selected_items[0]
+        file_info = self.file_list._get_file_info_by_id(item_id)
         
-        self.logger.info(f"正在查询硬链接: {file_info['name']}")
+        if not file_info or file_info['type'] == 'directory':
+            return
         
-        success, paths, error = self.hardlink_detector.find_all_hardlinks(file_info['path'])
+        # 获取已缓存的硬链接路径
+        paths = self.file_list.get_hardlink_paths(item_id)
         
-        if not success:
-            messagebox.showerror("错误", f"查询硬链接失败:\n{error}", parent=self.root)
+        if not paths:
+            messagebox.showinfo("提示", "请先双击文件获取硬链接路径", parent=self.root)
             return
         
         dialog = HardlinkDetailDialog(
@@ -296,7 +271,6 @@ class MainWindow:
         )
     
     def _on_file_selection_change(self, selected_files: list):
-        """文件选择变更回调"""
         count = len(selected_files)
         if count == 0:
             self.status_label.config(text="就绪")
@@ -318,7 +292,6 @@ class MainWindow:
         self._load_path(path)
     
     def _refresh(self):
-        """刷新当前目录"""
         current_path = self.toolbar.get_current_path()
         if current_path:
             self.logger.info("刷新目录")
@@ -327,21 +300,18 @@ class MainWindow:
             self.directory_tree.refresh()
     
     def _change_theme(self, theme_name: str):
-        """切换主题"""
         self.theme_manager.apply_theme(theme_name)
         self.config.set('UI', 'theme', theme_name)
         self.config.save()
         self.logger.info(f"主题已切换: {theme_name}")
     
     def _on_theme_change(self, theme_name: str, theme_colors: dict):
-        """主题变更回调"""
         self.log_panel.apply_theme(theme_name, theme_colors)
     
     def _show_about(self):
-        """显示关于对话框"""
         about_text = (
             "Synology Hardlink Manager\n"
-            "版本: 0.1.0\n\n"
+            "版本: 0.1.1\n\n"
             "一个用于管理群晖NAS硬链接的GUI工具\n\n"
             "作者: icegita\n"
             "Python 版本: 3.9+"
@@ -349,7 +319,6 @@ class MainWindow:
         messagebox.showinfo("关于", about_text, parent=self.root)
     
     def _on_closing(self):
-        """窗口关闭事件"""
         self.config.set('UI', 'window_width', str(self.root.winfo_width()))
         self.config.set('UI', 'window_height', str(self.root.winfo_height()))
         self.config.save()
@@ -359,19 +328,31 @@ class MainWindow:
         
         self.root.destroy()
     
-    # ==================== 文件操作方法 ====================
-    
     def _get_menu_state(self) -> dict:
         """获取菜单状态"""
         selected_files = self.file_list.get_selected_files()
+        selected_items = self.file_list.get_selected_items()
+        
+        # 检查是否已获取硬链接路径
+        has_hardlink_data = False
+        if len(selected_items) == 1:
+            item_id = selected_items[0]
+            has_hardlink_data = self.file_list.has_hardlink_paths(item_id)
+        
         return {
             'has_selection': len(selected_files) > 0,
             'has_clipboard': len(self.clipboard_files) > 0,
             'single_selection': len(selected_files) == 1,
+            'has_hardlink_data': has_hardlink_data,  # 新增
         }
     
+    def _get_share_root(self, path: str) -> str:
+        parts = path.strip('/').split('/')
+        if len(parts) >= 2 and parts[0].startswith('volume'):
+            return f"/{parts[0]}/{parts[1]}"
+        return None
+    
     def _copy_files(self):
-        """复制文件"""
         selected_files = self.file_list.get_selected_files()
         if not selected_files:
             self.logger.warning("请先选择要复制的文件")
@@ -379,10 +360,14 @@ class MainWindow:
         
         self.clipboard_files = selected_files
         self.clipboard_operation = 'copy'
-        self.logger.info(f"已复制 {len(selected_files)} 个文件")
+        
+        file_names = ', '.join([f['name'] for f in selected_files[:3]])
+        if len(selected_files) > 3:
+            file_names += f" 等"
+        
+        self.logger.info(f"已复制 {len(selected_files)} 个项目到剪贴板")
     
     def _cut_files(self):
-        """剪切文件"""
         selected_files = self.file_list.get_selected_files()
         if not selected_files:
             self.logger.warning("请先选择要剪切的文件")
@@ -390,10 +375,10 @@ class MainWindow:
         
         self.clipboard_files = selected_files
         self.clipboard_operation = 'cut'
-        self.logger.info(f"已剪切 {len(selected_files)} 个文件")
+        
+        self.logger.info(f"已剪切 {len(selected_files)} 个项目到剪贴板")
     
     def _paste_files(self):
-        """粘贴文件"""
         if not self.clipboard_files:
             self.logger.warning("剪贴板为空")
             return
@@ -422,7 +407,6 @@ class MainWindow:
                 messagebox.showerror("错误", message, parent=self.root)
     
     def _paste_hardlink(self):
-        """粘贴为硬链接"""
         if not self.clipboard_files:
             self.logger.warning("剪贴板为空")
             return
@@ -432,30 +416,56 @@ class MainWindow:
             self.logger.error("无法确定目标路径")
             return
         
+        target_share = self._get_share_root(current_path)
+        if not target_share:
+            self.logger.error("无法确定目标共享文件夹")
+            return
+        
         files_only = [f for f in self.clipboard_files if f['type'] == 'file']
         
         if not files_only:
             messagebox.showwarning("警告", "只能为文件创建硬链接", parent=self.root)
             return
         
-        success_count = 0
-        for file_info in files_only:
-            source_path = file_info['path']
-            link_name = source_path.split('/')[-1]
-            link_path = current_path.rstrip('/') + '/' + link_name
-            
-            success, message = self.file_manager.create_hardlink(source_path, link_path)
-            if success:
-                success_count += 1
-            else:
-                self.logger.error(f"创建硬链接失败: {link_name} - {message}")
+        cross_share_files = []
+        same_share_files = []
         
-        if success_count > 0:
-            self._refresh()
-            self.logger.success(f"成功创建 {success_count} 个硬链接")
+        for file_info in files_only:
+            source_share = self._get_share_root(file_info['path'])
+            if source_share != target_share:
+                cross_share_files.append(file_info['name'])
+            else:
+                same_share_files.append(file_info)
+        
+        if cross_share_files:
+            file_list_str = ', '.join(cross_share_files[:5])
+            if len(cross_share_files) > 5:
+                file_list_str += f" 等 {len(cross_share_files)} 个"
+            
+            self.logger.warning(f"无法创建硬链接: {file_list_str} (跨共享文件夹)")
+            messagebox.showwarning(
+                "跨共享文件夹", 
+                f"以下文件无法创建硬链接(跨共享文件夹):\n\n{file_list_str}\n\n"
+                f"硬链接只能在同一共享文件夹内创建。",
+                parent=self.root
+            )
+        
+        if same_share_files:
+            success_count = 0
+            
+            for file_info in same_share_files:
+                source_path = file_info['path']
+                link_name = source_path.split('/')[-1]
+                link_path = current_path.rstrip('/') + '/' + link_name
+                
+                success, message = self.file_manager.create_hardlink(source_path, link_path)
+                if success:
+                    success_count += 1
+            
+            if success_count > 0:
+                self._refresh()
     
     def _delete_files(self):
-        """删除文件"""
         selected_files = self.file_list.get_selected_files()
         if not selected_files:
             self.logger.warning("请先选择要删除的文件")
@@ -463,11 +473,11 @@ class MainWindow:
         
         file_names = ', '.join([f['name'] for f in selected_files[:3]])
         if len(selected_files) > 3:
-            file_names += f" 等 {len(selected_files)} 个文件"
+            file_names += f" 等"
         
         confirm = messagebox.askyesno(
             "确认删除",
-            f"确定要删除以下文件吗？\n\n{file_names}",
+            f"确定要删除以下文件吗?\n\n{file_names}",
             parent=self.root
         )
         
@@ -483,7 +493,6 @@ class MainWindow:
             messagebox.showerror("错误", message, parent=self.root)
     
     def _rename_file(self):
-        """重命名文件"""
         selected_files = self.file_list.get_selected_files()
         if not selected_files:
             self.logger.warning("请先选择要重命名的文件")
@@ -514,7 +523,6 @@ class MainWindow:
             messagebox.showerror("错误", message, parent=self.root)
     
     def _new_folder(self):
-        """新建文件夹"""
         current_path = self.toolbar.get_current_path()
         if not current_path:
             self.logger.error("无法确定当前路径")
@@ -537,60 +545,15 @@ class MainWindow:
             messagebox.showerror("错误", message, parent=self.root)
     
     def _select_all(self):
-        """全选"""
         self.file_list.select_all()
     
-    def _query_hardlinks(self):
-        """查询硬链接"""
-        selected_files = self.file_list.get_selected_files()
-        if not selected_files:
-            self.logger.warning("请先选择一个文件")
-            return
-        
-        if len(selected_files) > 1:
-            messagebox.showwarning("警告", "一次只能查询一个文件的硬链接", parent=self.root)
-            return
-        
-        file_info = selected_files[0]
-        
-        if file_info['type'] == 'directory':
-            messagebox.showinfo("提示", "文件夹不支持硬链接查询", parent=self.root)
-            return
-        
-        self._show_hardlink_detail(file_info)
-    
     def _scan_hardlinks(self):
-        """扫描硬链接"""
         if not self.ssh.is_connected:
             messagebox.showwarning("警告", "请先连接到服务器", parent=self.root)
             return
         
+        self.logger.info("打开扫描硬链接对话框")
         dialog = ScanDialog(self.root, self.hardlink_detector, self.logger)
     
-    def _show_properties(self):
-        """显示属性"""
-        selected_files = self.file_list.get_selected_files()
-        if not selected_files:
-            return
-        
-        if len(selected_files) > 1:
-            messagebox.showinfo("提示", "请选择一个文件", parent=self.root)
-            return
-        
-        file_info = selected_files[0]
-        
-        props_text = (
-            f"名称: {file_info['name']}\n"
-            f"类型: {'文件夹' if file_info['type'] == 'directory' else '文件'}\n"
-            f"大小: {file_info['size']} 字节\n"
-            f"修改时间: {file_info['mtime']}\n"
-            f"inode: {file_info['inode']}\n"
-            f"硬链接数: {file_info['nlink']}\n"
-            f"路径: {file_info['path']}"
-        )
-        
-        messagebox.showinfo("属性", props_text, parent=self.root)
-    
     def run(self):
-        """运行主窗口"""
         self.root.mainloop()
