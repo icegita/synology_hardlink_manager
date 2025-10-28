@@ -1,5 +1,5 @@
 """
-Log panel component (修复版 - 支持拖动调整高度)
+Log panel component (日志显示修复版)
 """
 
 import tkinter as tk
@@ -34,8 +34,32 @@ class LogPanel(ttk.Frame):
         self._create_widgets()
         self._setup_layout()
         
-        # 注册日志更新回调
+        # 立即注册日志更新回调
         self.logger.register_callback(self._on_new_log)
+        
+        # 立即注册日志更新回调
+        self.logger.register_callback(self._on_new_log)
+        
+        # ← 修改: 延迟加载已有日志
+        self.after(100, self._load_existing_logs)
+        
+        # ← 修改: 添加初始日志
+        self.after(200, self._add_initial_log)
+    
+    def _load_existing_logs(self):
+        """加载已有的日志"""
+        try:
+            existing_logs = self.logger.get_all_logs()
+            if existing_logs:
+                for log_entry in existing_logs:
+                    self._display_log(log_entry)
+        except Exception as e:
+            print(f"加载已有日志失败: {e}")
+
+    def _add_initial_log(self):
+        """添加初始日志"""
+        if not self.logger.get_all_logs():
+            self.logger.info("程序已启动,日志系统就绪")
     
     def _create_widgets(self):
         """创建组件"""
@@ -107,7 +131,7 @@ class LogPanel(ttk.Frame):
         # 文本框和滚动条的容器
         text_frame = ttk.Frame(self, height=self.current_height)
         text_frame.pack(fill='both', expand=True)
-        text_frame.pack_propagate(False)  # 禁止自动调整大小
+        text_frame.pack_propagate(False)
         
         self.text_container = text_frame
         
@@ -126,20 +150,16 @@ class LogPanel(ttk.Frame):
         if not self.is_dragging or self.is_collapsed:
             return
         
-        # 计算新高度(向上拖动增加高度,向下拖动减少高度)
         delta = self.drag_start_y - event.y_root
         new_height = self.drag_start_height + delta
         
-        # 限制最小高度
         if new_height < self.min_height:
             new_height = self.min_height
         
-        # 限制最大高度(不超过窗口的60%)
         max_height = self.winfo_toplevel().winfo_height() * 0.6
         if new_height > max_height:
             new_height = max_height
         
-        # 应用新高度
         self.current_height = int(new_height)
         self.text_container.config(height=self.current_height)
     
@@ -148,22 +168,33 @@ class LogPanel(ttk.Frame):
         self.is_dragging = False
     
     def _on_new_log(self, log_entry: dict):
-        """新日志回调"""
+        """新日志回调 - 使用after确保在主线程中执行"""
+        try:
+            # 使用after方法确保在主线程中更新GUI
+            self.after(0, lambda: self._display_log(log_entry))
+        except Exception as e:
+            print(f"日志回调错误: {e}")
+    
+    def _display_log(self, log_entry: dict):
+        """显示日志"""
         if self.is_collapsed:
             return
         
-        # 格式化日志
-        icon = IconProvider.get_log_icon(log_entry['level'])
-        log_line = f"[{log_entry['time']}] {icon} {log_entry['message']}\n"
-        
-        # 插入日志
-        self.log_text.config(state='normal')
-        self.log_text.insert('end', log_line, log_entry['level'])
-        self.log_text.config(state='disabled')
-        
-        # 自动滚动到底部
-        if self.auto_scroll:
-            self.log_text.see('end')
+        try:
+            # 格式化日志
+            icon = IconProvider.get_log_icon(log_entry['level'])
+            log_line = f"[{log_entry['time']}] {icon} {log_entry['message']}\n"
+            
+            # 插入日志
+            self.log_text.config(state='normal')
+            self.log_text.insert('end', log_line, log_entry['level'])
+            self.log_text.config(state='disabled')
+            
+            # 自动滚动到底部
+            if self.auto_scroll:
+                self.log_text.see('end')
+        except Exception as e:
+            print(f"显示日志错误: {e}")
     
     def _clear_logs(self):
         """清空日志"""
@@ -219,6 +250,7 @@ class LogPanel(ttk.Frame):
         )
         
         self._configure_tags(theme_name)
+    
     
     def set_auto_scroll(self, enabled: bool):
         """设置自动滚动"""

@@ -42,6 +42,8 @@ class ContextMenu:
         # 其他操作
         self.menu.add_command(label="新建文件夹", accelerator="Ctrl+N",
                              command=lambda: self._call('new_folder'))
+        self.menu.add_command(label="清除文件夹缓存", 
+                            command=lambda: self._call('clear_cache')) 
     
     def _call(self, action: str):
         """调用回调函数"""

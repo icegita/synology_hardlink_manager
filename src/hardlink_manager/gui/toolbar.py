@@ -1,5 +1,5 @@
 """
-Toolbar with navigation (修复版 - 移除面包屑,添加转到按钮)
+Toolbar with navigation and file operations (增强版)
 """
 
 import tkinter as tk
@@ -11,14 +11,27 @@ class Toolbar(ttk.Frame):
     """工具栏"""
     
     def __init__(self, parent, on_back=None, on_forward=None, on_up=None,
-                 on_refresh=None, on_path_change=None):
+                 on_refresh=None, on_path_change=None,
+                 on_new_folder=None, on_copy=None, on_cut=None, on_paste=None,
+                 on_get_hardlink=None, on_paste_hardlink=None,
+                 get_selection_state=None):
         super().__init__(parent)
         
+        # 导航回调
         self.on_back = on_back
         self.on_forward = on_forward
         self.on_up = on_up
         self.on_refresh = on_refresh
         self.on_path_change = on_path_change
+        
+        # 文件操作回调
+        self.on_new_folder = on_new_folder
+        self.on_copy = on_copy
+        self.on_cut = on_cut
+        self.on_paste = on_paste
+        self.on_get_hardlink = on_get_hardlink
+        self.on_paste_hardlink = on_paste_hardlink
+        self.get_selection_state = get_selection_state
         
         self.history_back = deque(maxlen=50)
         self.history_forward = deque(maxlen=50)
@@ -53,6 +66,53 @@ class Toolbar(ttk.Frame):
                                      command=self._on_refresh_click)
         self.refresh_btn.pack(side='left', padx=2)
         
+        # 分隔线1
+        ttk.Separator(self, orient='vertical').pack(side='left', fill='y', padx=5)
+        
+        
+        # 文件操作分组
+        file_frame = ttk.Frame(self)
+        file_frame.pack(side='left', padx=2)
+        
+      # ttk.Label(file_frame, text="文件:").pack(side='left', padx=2)
+        
+        self.copy_btn = ttk.Button(file_frame, text="📋", 
+                                   command=self._on_copy_click, width=3)
+        self.copy_btn.pack(side='left', padx=2)
+        
+        self.cut_btn = ttk.Button(file_frame, text="✂️", 
+                                  command=self._on_cut_click, width=3)
+        self.cut_btn.pack(side='left', padx=2)
+        
+        self.paste_btn = ttk.Button(file_frame, text="📄", 
+                                    command=self._on_paste_click, width=3)
+        self.paste_btn.pack(side='left', padx=2)
+        
+        self.get_hardlink_btn = ttk.Button(file_frame, text="🔗 获取硬链接", 
+                                          command=self._on_get_hardlink_click, width=12)
+        self.get_hardlink_btn.pack(side='left', padx=2)
+        
+        self.paste_hardlink_btn = ttk.Button(file_frame, text="🔗 粘贴为硬链接", 
+                                            command=self._on_paste_hardlink_click, width=14)
+        self.paste_hardlink_btn.pack(side='left', padx=2)
+
+        # 分隔线2
+        ttk.Separator(self, orient='vertical').pack(side='left', fill='y', padx=5)
+
+        # 文件夹操作分组
+        folder_frame = ttk.Frame(self)
+        folder_frame.pack(side='left', padx=2)
+        
+      # ttk.Label(folder_frame, text="文件夹:").pack(side='left', padx=2)
+        
+        self.new_folder_btn = ttk.Button(folder_frame, text="📁 新建文件夹", 
+                                         command=self._on_new_folder_click, width=12)
+        self.new_folder_btn.pack(side='left', padx=2)
+        
+
+        # 分隔线3
+        ttk.Separator(self, orient='vertical').pack(side='left', fill='y', padx=5)
+        
         # 地址栏框
         path_frame = ttk.Frame(self)
         path_frame.pack(side='left', fill='x', expand=True, padx=5)
@@ -73,6 +133,7 @@ class Toolbar(ttk.Frame):
     
     def _update_button_states(self):
         """更新按钮状态"""
+        # 导航按钮
         if len(self.history_back) > 0:
             self.back_btn.state(['!disabled'])
         else:
@@ -87,6 +148,34 @@ class Toolbar(ttk.Frame):
             self.up_btn.state(['!disabled'])
         else:
             self.up_btn.state(['disabled'])
+        
+        # 文件操作按钮状态
+        if self.get_selection_state:
+            state = self.get_selection_state()
+            
+            has_checked = state.get('has_checked', False)
+            has_selected = state.get('has_selected', False)
+            has_clipboard = state.get('has_clipboard', False)
+            
+            # 有勾选文件或有选中文件时启用
+            has_files = has_checked or has_selected
+            
+            if has_files:
+                self.copy_btn.state(['!disabled'])
+                self.cut_btn.state(['!disabled'])
+                self.get_hardlink_btn.state(['!disabled'])
+            else:
+                self.copy_btn.state(['disabled'])
+                self.cut_btn.state(['disabled'])
+                self.get_hardlink_btn.state(['disabled'])
+            
+            # 有剪贴板内容时启用
+            if has_clipboard:
+                self.paste_btn.state(['!disabled'])
+                self.paste_hardlink_btn.state(['!disabled'])
+            else:
+                self.paste_btn.state(['disabled'])
+                self.paste_hardlink_btn.state(['disabled'])
     
     def _on_back_click(self):
         """后退按钮点击"""
@@ -139,6 +228,40 @@ class Toolbar(ttk.Frame):
         if self.on_refresh:
             self.on_refresh()
     
+    def _on_new_folder_click(self):
+        """新建文件夹按钮点击"""
+        if self.on_new_folder:
+            self.on_new_folder()
+    
+    def _on_copy_click(self):
+        """复制按钮点击"""
+        if self.on_copy:
+            self.on_copy()
+        self._update_button_states()
+    
+    def _on_cut_click(self):
+        """剪切按钮点击"""
+        if self.on_cut:
+            self.on_cut()
+        self._update_button_states()
+    
+    def _on_paste_click(self):
+        """粘贴按钮点击"""
+        if self.on_paste:
+            self.on_paste()
+        self._update_button_states()
+    
+    def _on_get_hardlink_click(self):
+        """获取硬链接按钮点击"""
+        if self.on_get_hardlink:
+            self.on_get_hardlink()
+    
+    def _on_paste_hardlink_click(self):
+        """粘贴为硬链接按钮点击"""
+        if self.on_paste_hardlink:
+            self.on_paste_hardlink()
+        self._update_button_states()
+    
     def _on_path_entry_return(self, event):
         """地址栏回车"""
         self._on_go_click()
@@ -172,4 +295,8 @@ class Toolbar(ttk.Frame):
         """清空历史记录"""
         self.history_back.clear()
         self.history_forward.clear()
+        self._update_button_states()
+    
+    def update_file_operation_buttons(self):
+        """更新文件操作按钮状态(外部调用)"""
         self._update_button_states()

@@ -1,5 +1,5 @@
 """
-Main application window (终极修复版)
+Main application window (完整修复版)
 """
 
 import tkinter as tk
@@ -39,6 +39,12 @@ class MainWindow:
         # 初始化主题管理器
         self.theme_manager = ThemeManager(self.root)
         
+        # 先初始化为None
+        self.file_list = None
+        self.toolbar = None
+        self.directory_tree = None
+        self.log_panel = None
+        
         self._setup_window()
         self._create_menu()
         self._create_widgets()
@@ -50,14 +56,10 @@ class MainWindow:
         self._bind_shortcuts()
         self.root.protocol("WM_DELETE_WINDOW", self._on_closing)
         self.root.after(100, self._auto_connect)
-
-        # 测试日志
-        self.root.after(500, lambda: self.logger.info("程序启动完成"))
-        self.root.after(1000, lambda: self.logger.success("日志系统测试"))   
     
     def _setup_window(self):
-        width = self.config.get_int('UI', 'window_width', 1000)
-        height = self.config.get_int('UI', 'window_height', 650)
+        width = self.config.get_int('UI', 'window_width', 1200)
+        height = self.config.get_int('UI', 'window_height', 700)
         
         screen_width = self.root.winfo_screenwidth()
         screen_height = self.root.winfo_screenheight()
@@ -65,7 +67,7 @@ class MainWindow:
         y = (screen_height - height) // 2
         
         self.root.geometry(f'{width}x{height}+{x}+{y}')
-        self.root.minsize(800, 550)
+        self.root.minsize(1000, 600)
     
     def _create_menu(self):
         menubar = tk.Menu(self.root)
@@ -106,17 +108,10 @@ class MainWindow:
         self.root.config(menu=menubar)
     
     def _create_widgets(self):
-        self.toolbar = Toolbar(
-            self.root,
-            on_back=self._on_back,
-            on_forward=self._on_forward,
-            on_up=self._on_up,
-            on_refresh=self._refresh,
-            on_path_change=self._on_path_change
-        )
-        
+        # 创建main_paned
         self.main_paned = ttk.PanedWindow(self.root, orient='horizontal')
         
+        # 先创建file_list相关组件
         self.directory_tree = DirectoryTree(
             self.main_paned,
             self.file_manager,
@@ -134,6 +129,23 @@ class MainWindow:
             on_selection_change=self._on_file_selection_change
         )
         
+        # 现在可以安全创建toolbar
+        self.toolbar = Toolbar(
+            self.root,
+            on_back=self._on_back,
+            on_forward=self._on_forward,
+            on_up=self._on_up,
+            on_refresh=self._refresh,
+            on_path_change=self._on_path_change,
+            on_new_folder=self._new_folder,
+            on_copy=self._copy_files,
+            on_cut=self._cut_files,
+            on_paste=self._paste_files,
+            on_get_hardlink=self._get_hardlink_for_selected,
+            on_paste_hardlink=self._paste_hardlink,
+            get_selection_state=self._get_toolbar_state
+        )
+        
         self.log_panel = LogPanel(self.root, self.logger, min_height=60)
         
         self.status_bar = ttk.Frame(self.root)
@@ -145,16 +157,17 @@ class MainWindow:
         
         self.theme_manager.register_callback(self._on_theme_change)
         
-        # 创建右键菜单(删除属性选项)
+        # 创建右键菜单
         self.context_menu = ContextMenu(self.root, {
             'copy': self._copy_files,
             'cut': self._cut_files,
             'paste': self._paste_files,
             'delete': self._delete_files,
             'rename': self._rename_file,
-            'hardlink_detail': self._show_hardlink_detail,  # 改名
+            'hardlink_detail': self._show_hardlink_detail,
             'paste_hardlink': self._paste_hardlink,
             'new_folder': self._new_folder,
+            'clear_cache': self._clear_current_cache,  
             'get_state': self._get_menu_state,
         })
         
@@ -230,6 +243,9 @@ class MainWindow:
             self.file_list.load_directory(path)
             self.status_label.config(text=f"当前路径: {path}")
             
+            if self.toolbar:
+                self.toolbar.update_file_operation_buttons()
+            
         except Exception as e:
             error_msg = f"加载路径失败: {str(e)}"
             if self.logger:
@@ -240,12 +256,13 @@ class MainWindow:
         self._load_path(path)
     
     def _on_file_double_click(self, file_info: dict):
-        """双击文件夹进入,文件双击已在file_list中处理"""
         if file_info['type'] == 'directory':
             self._load_path(file_info['path'])
     
     def _show_hardlink_detail(self):
-        """显示硬链接详情(从右键菜单调用)"""
+        if not self.file_list:
+            return
+            
         selected_items = self.file_list.get_selected_items()
         if not selected_items or len(selected_items) != 1:
             return
@@ -256,19 +273,58 @@ class MainWindow:
         if not file_info or file_info['type'] == 'directory':
             return
         
-        # 获取已缓存的硬链接路径
         paths = self.file_list.get_hardlink_paths(item_id)
         
         if not paths:
             messagebox.showinfo("提示", "请先双击文件获取硬链接路径", parent=self.root)
             return
         
+        theme_colors = self.theme_manager.get_theme_colors()
+        
         dialog = HardlinkDetailDialog(
             self.root,
             file_info,
             paths,
-            on_jump_to_path=self._load_path
+            on_jump_to_path=self._load_path,
+            theme_colors=theme_colors
         )
+    
+    def _get_hardlink_for_selected(self):
+        if not self.file_list:
+            return
+            
+        checked_files = self.file_list.get_checked_files()
+        files_to_process = checked_files if checked_files else self.file_list.get_selected_files()
+        
+        if not files_to_process:
+            self.logger.warning("请先选择或勾选文件")
+            return
+        
+        files_only = [f for f in files_to_process if f['type'] == 'file' and f['nlink'] > 1]
+        
+        if not files_only:
+            messagebox.showinfo("提示", "所选文件中没有包含硬链接的文件", parent=self.root)
+            return
+        
+        self.logger.info(f"正在获取 {len(files_only)} 个文件的硬链接...")
+        
+        # ← 新增: 增量显示 - 逐个处理并立即更新UI
+        processed_count = 0
+        for file_info in files_only:
+            for data in self.file_list.file_data:
+                if data['info']['path'] == file_info['path']:
+                    item_id = data['item_id']
+                    # 立即获取并显示
+                    self.file_list._fetch_hardlink_paths(item_id, file_info)
+                    processed_count += 1
+                    
+                    # 更新进度
+                    if processed_count % 5 == 0 or processed_count == len(files_only):
+                        self.logger.info(f"进度: {processed_count}/{len(files_only)}")
+                    
+                    # 强制刷新UI
+                    self.root.update_idletasks()
+                    break
     
     def _on_file_selection_change(self, selected_files: list):
         count = len(selected_files)
@@ -278,6 +334,9 @@ class MainWindow:
             self.status_label.config(text=f"已选中 1 项")
         else:
             self.status_label.config(text=f"已选中 {count} 项")
+        
+        if self.toolbar:
+            self.toolbar.update_file_operation_buttons()
     
     def _on_back(self, path: str):
         self._load_path(path)
@@ -292,12 +351,17 @@ class MainWindow:
         self._load_path(path)
     
     def _refresh(self):
+        if not self.toolbar or not self.file_list:
+            return
+            
         current_path = self.toolbar.get_current_path()
         if current_path:
             self.logger.info("刷新目录")
             self.cache.invalidate_prefix(current_path)
             self.file_list.refresh()
-            self.directory_tree.refresh()
+            if self.directory_tree:
+                self.directory_tree.refresh()
+            self.toolbar.update_file_operation_buttons()
     
     def _change_theme(self, theme_name: str):
         self.theme_manager.apply_theme(theme_name)
@@ -306,12 +370,13 @@ class MainWindow:
         self.logger.info(f"主题已切换: {theme_name}")
     
     def _on_theme_change(self, theme_name: str, theme_colors: dict):
-        self.log_panel.apply_theme(theme_name, theme_colors)
+        if self.log_panel:
+            self.log_panel.apply_theme(theme_name, theme_colors)
     
     def _show_about(self):
         about_text = (
             "Synology Hardlink Manager\n"
-            "版本: 0.1.1\n\n"
+            "版本: 0.1.2\n\n"
             "一个用于管理群晖NAS硬链接的GUI工具\n\n"
             "作者: icegita\n"
             "Python 版本: 3.9+"
@@ -328,12 +393,35 @@ class MainWindow:
         
         self.root.destroy()
     
+    def _get_toolbar_state(self) -> dict:
+        if not self.file_list:
+            return {
+                'has_checked': False,
+                'has_selected': False,
+                'has_clipboard': False,
+            }
+            
+        checked_files = self.file_list.get_checked_files()
+        selected_files = self.file_list.get_selected_files()
+        
+        return {
+            'has_checked': len(checked_files) > 0,
+            'has_selected': len(selected_files) > 0,
+            'has_clipboard': len(self.clipboard_files) > 0,
+        }
+    
     def _get_menu_state(self) -> dict:
-        """获取菜单状态"""
+        if not self.file_list:
+            return {
+                'has_selection': False,
+                'has_clipboard': False,
+                'single_selection': False,
+                'has_hardlink_data': False,
+            }
+            
         selected_files = self.file_list.get_selected_files()
         selected_items = self.file_list.get_selected_items()
         
-        # 检查是否已获取硬链接路径
         has_hardlink_data = False
         if len(selected_items) == 1:
             item_id = selected_items[0]
@@ -343,7 +431,7 @@ class MainWindow:
             'has_selection': len(selected_files) > 0,
             'has_clipboard': len(self.clipboard_files) > 0,
             'single_selection': len(selected_files) == 1,
-            'has_hardlink_data': has_hardlink_data,  # 新增
+            'has_hardlink_data': has_hardlink_data,
         }
     
     def _get_share_root(self, path: str) -> str:
@@ -353,33 +441,43 @@ class MainWindow:
         return None
     
     def _copy_files(self):
-        selected_files = self.file_list.get_selected_files()
-        if not selected_files:
-            self.logger.warning("请先选择要复制的文件")
+        if not self.file_list:
+            return
+            
+        checked_files = self.file_list.get_checked_files()
+        files_to_copy = checked_files if checked_files else self.file_list.get_selected_files()
+        
+        if not files_to_copy:
+            self.logger.warning("请先选择或勾选要复制的文件")
             return
         
-        self.clipboard_files = selected_files
+        self.clipboard_files = files_to_copy
         self.clipboard_operation = 'copy'
         
-        file_names = ', '.join([f['name'] for f in selected_files[:3]])
-        if len(selected_files) > 3:
-            file_names += f" 等"
-        
-        self.logger.info(f"已复制 {len(selected_files)} 个项目到剪贴板")
+        self.logger.info(f"已复制 {len(files_to_copy)} 个项目到剪贴板")
+        if self.toolbar:
+            self.toolbar.update_file_operation_buttons()
     
     def _cut_files(self):
-        selected_files = self.file_list.get_selected_files()
-        if not selected_files:
-            self.logger.warning("请先选择要剪切的文件")
+        if not self.file_list:
+            return
+            
+        checked_files = self.file_list.get_checked_files()
+        files_to_cut = checked_files if checked_files else self.file_list.get_selected_files()
+        
+        if not files_to_cut:
+            self.logger.warning("请先选择或勾选要剪切的文件")
             return
         
-        self.clipboard_files = selected_files
+        self.clipboard_files = files_to_cut
         self.clipboard_operation = 'cut'
         
-        self.logger.info(f"已剪切 {len(selected_files)} 个项目到剪贴板")
+        self.logger.info(f"已剪切 {len(files_to_cut)} 个项目到剪贴板")
+        if self.toolbar:
+            self.toolbar.update_file_operation_buttons()
     
     def _paste_files(self):
-        if not self.clipboard_files:
+        if not self.clipboard_files or not self.toolbar:
             self.logger.warning("剪贴板为空")
             return
         
@@ -403,11 +501,13 @@ class MainWindow:
                 self.clipboard_files = []
                 self.clipboard_operation = None
                 self._refresh()
+                if self.toolbar:
+                    self.toolbar.update_file_operation_buttons()
             else:
                 messagebox.showerror("错误", message, parent=self.root)
     
     def _paste_hardlink(self):
-        if not self.clipboard_files:
+        if not self.clipboard_files or not self.toolbar:
             self.logger.warning("剪贴板为空")
             return
         
@@ -466,13 +566,18 @@ class MainWindow:
                 self._refresh()
     
     def _delete_files(self):
-        selected_files = self.file_list.get_selected_files()
-        if not selected_files:
-            self.logger.warning("请先选择要删除的文件")
+        if not self.file_list:
+            return
+            
+        checked_files = self.file_list.get_checked_files()
+        files_to_delete = checked_files if checked_files else self.file_list.get_selected_files()
+        
+        if not files_to_delete:
+            self.logger.warning("请先选择或勾选要删除的文件")
             return
         
-        file_names = ', '.join([f['name'] for f in selected_files[:3]])
-        if len(selected_files) > 3:
+        file_names = ', '.join([f['name'] for f in files_to_delete[:3]])
+        if len(files_to_delete) > 3:
             file_names += f" 等"
         
         confirm = messagebox.askyesno(
@@ -484,7 +589,7 @@ class MainWindow:
         if not confirm:
             return
         
-        file_paths = [f['path'] for f in selected_files]
+        file_paths = [f['path'] for f in files_to_delete]
         success, message = self.file_manager.delete_files(file_paths)
         
         if success:
@@ -493,6 +598,9 @@ class MainWindow:
             messagebox.showerror("错误", message, parent=self.root)
     
     def _rename_file(self):
+        if not self.file_list:
+            return
+            
         selected_files = self.file_list.get_selected_files()
         if not selected_files:
             self.logger.warning("请先选择要重命名的文件")
@@ -523,6 +631,9 @@ class MainWindow:
             messagebox.showerror("错误", message, parent=self.root)
     
     def _new_folder(self):
+        if not self.toolbar:
+            return
+            
         current_path = self.toolbar.get_current_path()
         if not current_path:
             self.logger.error("无法确定当前路径")
@@ -544,8 +655,21 @@ class MainWindow:
         else:
             messagebox.showerror("错误", message, parent=self.root)
     
+    def _clear_current_cache(self):
+        """清除当前文件夹的硬链接缓存"""
+        if not self.toolbar:
+            return
+        
+        current_path = self.toolbar.get_current_path()
+        if not current_path:
+            return
+        
+        self.hardlink_detector.clear_directory_cache(current_path)
+        messagebox.showinfo("成功", f"已清除当前文件夹的硬链接缓存", parent=self.root)
+
     def _select_all(self):
-        self.file_list.select_all()
+        if self.file_list:
+            self.file_list.select_all()
     
     def _scan_hardlinks(self):
         if not self.ssh.is_connected:

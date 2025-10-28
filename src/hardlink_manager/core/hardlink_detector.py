@@ -1,8 +1,9 @@
 """
-Hardlink detection and query (终极修复版 - 修复路径获取问题)
+Hardlink detection and query (完整修复版 - 缓存机制+CSV编码)
 """
 
 from typing import List, Tuple, Dict, Optional
+import base64
 
 
 class HardlinkDetector:
@@ -16,6 +17,24 @@ class HardlinkDetector:
     def __init__(self, ssh_manager, logger=None):
         self.ssh = ssh_manager
         self.logger = logger
+        # 硬链接路径缓存: {文件路径: [硬链接路径列表]}
+        self.hardlink_cache = {}
+    
+    def clear_cache(self):
+        """清除所有缓存"""
+        self.hardlink_cache.clear()
+        if self.logger:
+            self.logger.info("已清除硬链接缓存")
+    
+    def clear_directory_cache(self, directory: str):
+        """清除指定目录的缓存"""
+        keys_to_delete = [k for k in self.hardlink_cache.keys() 
+                         if k.startswith(directory.rstrip('/') + '/')]
+        for key in keys_to_delete:
+            del self.hardlink_cache[key]
+        
+        if self.logger:
+            self.logger.info(f"已清除目录缓存: {directory} ({len(keys_to_delete)}个文件)")
     
     def get_hardlink_count(self, filepath: str) -> Optional[int]:
         """获取文件的硬链接数"""
@@ -87,11 +106,17 @@ class HardlinkDetector:
             return f"/{parts[0]}/{parts[1]}"
         return None
     
-    def find_all_hardlinks(self, filepath: str) -> Tuple[bool, List[str], str]:
+    def find_all_hardlinks(self, filepath: str, use_cache: bool = True) -> Tuple[bool, List[str], str]:
         """
-        查找文件的所有硬链接路径(核心修复)
+        查找文件的所有硬链接路径(核心修复+缓存)
         返回所有硬链接的完整路径列表
         """
+        # 检查缓存
+        if use_cache and filepath in self.hardlink_cache:
+            if self.logger:
+                self.logger.info(f"从缓存获取硬链接: {filepath.split('/')[-1]} (毫秒级)")
+            return True, self.hardlink_cache[filepath], ""
+        
         if not self.ssh.is_connected:
             if self.logger:
                 self.logger.error("SSH未连接")
@@ -159,6 +184,9 @@ class HardlinkDetector:
                 return True, [], ""
             
             paths = [p.strip() for p in output.strip().split('\n') if p.strip()]
+            
+            # 存入缓存
+            self.hardlink_cache[filepath] = paths
             
             if self.logger:
                 self.logger.success(f"成功找到 {len(paths)} 个硬链接路径")
@@ -263,14 +291,15 @@ class HardlinkDetector:
             return False, {}, error_msg
     
     def export_scan_to_csv(self, scan_result: Dict, output_path: str) -> Tuple[bool, str]:
-        """导出扫描结果到CSV"""
+        """导出扫描结果到CSV(UTF-8编码)"""
         if not self.ssh.is_connected:
             return False, "未连接到服务器"
         
         try:
             inode_map = scan_result.get('inode_map', {})
             
-            csv_lines = ['文件路径,硬链接数,inode号,文件大小(MB),所有关联路径']
+            # CSV头部带BOM标记,确保Excel正确识别UTF-8
+            csv_lines = ['\ufeff文件路径,硬链接数,inode号,文件大小(MB),所有关联路径']
             
             for inode, file_list in inode_map.items():
                 if len(file_list) > 1:
@@ -294,8 +323,13 @@ class HardlinkDetector:
                     )
             
             csv_content = '\n'.join(csv_lines)
-            csv_content_escaped = csv_content.replace("'", "'\\''")
-            cmd = f"echo '{csv_content_escaped}' > '{output_path}'"
+            
+            # 使用echo命令并指定UTF-8编码写入
+            # 先将内容base64编码避免特殊字符问题
+            csv_bytes = csv_content.encode('utf-8')
+            csv_b64 = base64.b64encode(csv_bytes).decode('ascii')
+            
+            cmd = f"echo '{csv_b64}' | base64 -d > '{output_path}'"
             
             success, output, error = self.ssh.execute_command(cmd)
             

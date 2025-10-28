@@ -1,10 +1,157 @@
 """
-Hardlink scan progress dialog (修复版 - 确保开始按钮可用)
+Hardlink scan progress dialog (完整修复版 - 浏览按钮+深色日志+高度增加)
 """
 
 import tkinter as tk
-from tkinter import ttk, messagebox, filedialog
+from tkinter import ttk, messagebox
 import threading
+
+
+class DirectorySelectDialog(tk.Toplevel):
+    """目录选择对话框"""
+    
+    def __init__(self, parent, ssh_manager, file_manager, initial_path="/volume1"):
+        super().__init__(parent)
+        
+        self.ssh = ssh_manager
+        self.file_manager = file_manager
+        self.selected_path = None
+        self.current_path = initial_path
+        
+        self.title("选择目录")
+        self.geometry("500x400")
+        
+        # 居中显示
+        self.update_idletasks()
+        x = (self.winfo_screenwidth() - 500) // 2
+        y = (self.winfo_screenheight() - 400) // 2
+        self.geometry(f'500x400+{x}+{y}')
+        
+        self._create_widgets()
+        self._load_directory(initial_path)
+        
+        self.transient(parent)
+        self.grab_set()
+    
+    def _create_widgets(self):
+        """创建组件"""
+        main_frame = ttk.Frame(self, padding="10")
+        main_frame.pack(fill='both', expand=True)
+        
+        # 当前路径显示
+        path_frame = ttk.Frame(main_frame)
+        path_frame.pack(fill='x', pady=(0, 10))
+        
+        ttk.Label(path_frame, text="当前路径:").pack(side='left')
+        self.path_label = ttk.Label(path_frame, text=self.current_path, 
+                                    font=('Consolas', 9))
+        self.path_label.pack(side='left', padx=5)
+        
+        # 目录树
+        tree_frame = ttk.Frame(main_frame)
+        tree_frame.pack(fill='both', expand=True, pady=(0, 10))
+        
+        scrollbar = ttk.Scrollbar(tree_frame, orient='vertical')
+        scrollbar.pack(side='right', fill='y')
+        
+        self.tree = ttk.Treeview(tree_frame, selectmode='browse',
+                                yscrollcommand=scrollbar.set)
+        self.tree.pack(side='left', fill='both', expand=True)
+        scrollbar.config(command=self.tree.yview)
+        
+        self.tree.heading('#0', text='文件夹')
+        self.tree.bind('<<TreeviewSelect>>', self._on_select)
+        self.tree.bind('<Double-Button-1>', self._on_double_click)
+        
+        # 按钮区域
+        button_frame = ttk.Frame(main_frame)
+        button_frame.pack(fill='x')
+
+        ttk.Button(button_frame, text="取消", 
+                  command=self._cancel, width=12).pack(side='right')    
+        ttk.Button(button_frame, text="确定", 
+                  command=self._confirm, width=12).pack(side='right', padx=5)
+        ttk.Button(button_frame, text="上级目录", 
+                  command=self._go_up, width=12).pack(side='left')
+    
+    def _load_directory(self, path: str):
+        """加载目录"""
+        self.tree.delete(*self.tree.get_children())
+        
+        # 限制不能回到/volume1之上
+        if path == '/' or not path.startswith('/volume'):
+            path = '/volume1'
+        
+        self.current_path = path
+        self.path_label.config(text=path)
+        
+        # 添加"..."返回上级(仅当不在/volume1时)
+        if path != '/volume1':
+            self.tree.insert('', 'end', text='📁 ..', values=(path,))
+        
+        # 获取目录内容
+        success, file_list, error = self.file_manager.list_directory(path)
+        
+        if success:
+            folders = [f for f in file_list if f['type'] == 'directory' 
+                      and '@' not in f['name'] and '#' not in f['name']]
+            folders.sort(key=lambda x: x['name'].lower())
+            
+            for folder in folders:
+                self.tree.insert('', 'end', text=f"📁 {folder['name']}", 
+                               values=(folder['path'],))
+        else:
+            messagebox.showerror("错误", f"加载目录失败: {error}", parent=self)
+    
+    def _on_select(self, event):
+        """选择事件"""
+        selection = self.tree.selection()
+        if selection:
+            item = self.tree.item(selection[0])
+            if item['values']:
+                self.selected_path = item['values'][0]
+    
+    def _on_double_click(self, event):
+        """双击进入子目录"""
+        selection = self.tree.selection()
+        if not selection:
+            return
+        
+        item = self.tree.item(selection[0])
+        if item['text'] == '📁 ..':
+            self._go_up()
+        elif item['values']:
+            self._load_directory(item['values'][0])
+    
+    def _go_up(self):
+        """上级目录"""
+        # 限制不能回到/volume1之上
+        if self.current_path == '/volume1':
+            return
+        
+        parent_path = '/'.join(self.current_path.rstrip('/').split('/')[:-1])
+        if not parent_path or not parent_path.startswith('/volume'):
+            parent_path = '/volume1'
+        
+        self._load_directory(parent_path)
+    
+    def _confirm(self):
+        """确认选择"""
+        if self.selected_path:
+            self.destroy()
+        else:
+            self.selected_path = self.current_path
+            self.destroy()
+    
+    def _cancel(self):
+        """取消"""
+        self.selected_path = None
+        self.destroy()
+    
+    def show(self):
+        """显示对话框并返回选择的路径"""
+        self.wait_window()
+        return self.selected_path
 
 
 class ScanDialog(tk.Toplevel):
@@ -27,14 +174,13 @@ class ScanDialog(tk.Toplevel):
         self._setup_window()
         self._create_widgets()
         
-        # 模态对话框
         self.transient(parent)
         self.grab_set()
     
     def _setup_window(self):
         """设置窗口属性"""
         self.title("扫描硬链接")
-        self.geometry("600x450")
+        self.geometry("600x550")  # 高度增加10%: 500 * 1.1 = 550
         self.resizable(False, False)
         
         # 居中显示
@@ -47,7 +193,6 @@ class ScanDialog(tk.Toplevel):
     
     def _create_widgets(self):
         """创建界面组件"""
-        # 主容器
         main_frame = ttk.Frame(self, padding="20")
         main_frame.pack(fill='both', expand=True)
         
@@ -57,9 +202,16 @@ class ScanDialog(tk.Toplevel):
         
         # 扫描路径
         ttk.Label(config_frame, text="扫描路径:").grid(row=0, column=0, sticky='e', padx=5, pady=5)
-        self.path_entry = ttk.Entry(config_frame, width=40)
+        
+        path_frame = ttk.Frame(config_frame)
+        path_frame.grid(row=0, column=1, sticky='ew', padx=5, pady=5)
+        
+        self.path_entry = ttk.Entry(path_frame)
         self.path_entry.insert(0, self.scan_path)
-        self.path_entry.grid(row=0, column=1, sticky='ew', padx=5, pady=5)
+        self.path_entry.pack(side='left', fill='x', expand=True)
+        
+        ttk.Button(path_frame, text="浏览", 
+                  command=self._browse_scan_path, width=8).pack(side='left', padx=(5, 0))
         
         # 最小文件大小
         ttk.Label(config_frame, text="最小文件大小(MB):").grid(row=1, column=0, sticky='e', padx=5, pady=5)
@@ -87,7 +239,7 @@ class ScanDialog(tk.Toplevel):
         progress_frame.pack(fill='both', expand=True, pady=(0, 15))
         
         # 当前状态
-        self.status_label = ttk.Label(progress_frame, text="准备就绪")
+        self.status_label = ttk.Label(progress_frame, text="准备就绪 - 点击「确定」开始扫描")
         self.status_label.pack(anchor='w', pady=(0, 10))
         
         # 进度条
@@ -105,9 +257,12 @@ class ScanDialog(tk.Toplevel):
         scrollbar = ttk.Scrollbar(log_frame, orient='vertical')
         scrollbar.pack(side='right', fill='y')
         
+        # 深色背景日志
         self.log_text = tk.Text(log_frame, height=8, state='disabled',
                                yscrollcommand=scrollbar.set,
-                               font=('Consolas', 9))
+                               font=('Consolas', 9),
+                               bg='#1E1E1E',  # 深色背景
+                               fg='#CCCCCC')  # 浅色文字
         self.log_text.pack(side='left', fill='both', expand=True)
         scrollbar.config(command=self.log_text.yview)
         
@@ -115,9 +270,9 @@ class ScanDialog(tk.Toplevel):
         button_frame = ttk.Frame(main_frame)
         button_frame.pack(fill='x')
         
-        self.start_btn = ttk.Button(button_frame, text="开始扫描",
-                                    command=self._start_scan, width=12)
-        self.start_btn.pack(side='left', padx=(0, 5))
+        self.confirm_btn = ttk.Button(button_frame, text="确定",
+                                      command=self._start_scan, width=12)
+        self.confirm_btn.pack(side='left', padx=(0, 5))
         
         self.cancel_btn = ttk.Button(button_frame, text="取消",
                                      command=self._cancel, width=12)
@@ -128,22 +283,45 @@ class ScanDialog(tk.Toplevel):
                                     command=self.destroy, width=12)
         self.close_btn.pack(side='right')
         
-        # 绑定关闭事件
         self.protocol("WM_DELETE_WINDOW", self._on_closing)
+    
+    def _browse_scan_path(self):
+        """浏览扫描路径"""
+        if not self.detector.ssh.is_connected:
+            messagebox.showwarning("警告", "请先连接到服务器", parent=self)
+            return
+        
+        # 创建临时file_manager
+        from ..core.file_manager import FileManager
+        temp_fm = FileManager(self.detector.ssh, self.logger)
+        
+        dialog = DirectorySelectDialog(self, self.detector.ssh, temp_fm, 
+                                      self.path_entry.get())
+        selected = dialog.show()
+        
+        if selected:
+            self.path_entry.delete(0, 'end')
+            self.path_entry.insert(0, selected)
     
     def _browse_output(self):
         """浏览输出路径"""
         current_path = self.output_entry.get()
+        parent_dir = '/'.join(current_path.rsplit('/', 1)[:-1])
         
-        # 简单的输入对话框
-        new_path = tk.simpledialog.askstring(
-            "输出路径",
-            "请输入远程服务器上的CSV文件路径:",
-            initialvalue=current_path,
-            parent=self
-        )
+        if not self.detector.ssh.is_connected:
+            messagebox.showwarning("警告", "请先连接到服务器", parent=self)
+            return
         
-        if new_path:
+        from ..core.file_manager import FileManager
+        temp_fm = FileManager(self.detector.ssh, self.logger)
+        
+        dialog = DirectorySelectDialog(self, self.detector.ssh, temp_fm, parent_dir)
+        selected = dialog.show()
+        
+        if selected:
+            # 保留原文件名
+            filename = current_path.rsplit('/', 1)[-1]
+            new_path = selected.rstrip('/') + '/' + filename
             self.output_entry.delete(0, 'end')
             self.output_entry.insert(0, new_path)
     
@@ -156,7 +334,6 @@ class ScanDialog(tk.Toplevel):
     
     def _start_scan(self):
         """开始扫描"""
-        # 验证输入
         try:
             min_size = int(self.size_entry.get())
             if min_size < 0:
@@ -174,7 +351,7 @@ class ScanDialog(tk.Toplevel):
         
         # 更新UI状态
         self.is_scanning = True
-        self.start_btn.state(['disabled'])
+        self.confirm_btn.state(['disabled'])
         self.cancel_btn.state(['!disabled'])
         self.close_btn.state(['disabled'])
         
@@ -204,13 +381,11 @@ class ScanDialog(tk.Toplevel):
     def _scan_worker(self, scan_path, min_size, output_path):
         """扫描工作线程"""
         try:
-            # 进度回调
             def progress_callback(current, total, current_file):
                 self.after(0, lambda: self.detail_label.config(
                     text=f"正在处理: {current}/{total} - {current_file}"
                 ))
             
-            # 执行扫描
             success, result, error = self.detector.scan_directory(
                 scan_path,
                 min_size_mb=min_size,
@@ -220,7 +395,6 @@ class ScanDialog(tk.Toplevel):
             if success:
                 self.scan_result = result
                 
-                # 导出CSV
                 success_export, message = self.detector.export_scan_to_csv(result, output_path)
                 
                 if success_export:
@@ -254,7 +428,6 @@ class ScanDialog(tk.Toplevel):
         if self.logger:
             self.logger.success(f"扫描完成: {total_files} 个文件, {hardlinked_files} 个有硬链接")
         
-        # 更新按钮状态
         self.cancel_btn.state(['disabled'])
         self.close_btn.state(['!disabled'])
         
@@ -282,8 +455,7 @@ class ScanDialog(tk.Toplevel):
         if self.logger:
             self.logger.error(f"扫描失败: {error}")
         
-        # 恢复UI状态
-        self.start_btn.state(['!disabled'])
+        self.confirm_btn.state(['!disabled'])
         self.cancel_btn.state(['disabled'])
         self.close_btn.state(['!disabled'])
         
@@ -295,7 +467,6 @@ class ScanDialog(tk.Toplevel):
     def _cancel(self):
         """取消扫描"""
         if self.is_scanning:
-            # 注意:线程无法强制终止,只能等待完成
             self._log("正在取消扫描...")
             self.status_label.config(text="正在取消...")
             self.cancel_btn.state(['disabled'])

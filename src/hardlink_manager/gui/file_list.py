@@ -41,18 +41,18 @@ class FileList(ttk.Frame):
         
         # 关键修复: 使用固定的像素宽度,禁止自动拉伸
         self.tree.column('#0', width=0, stretch=False)
-        self.tree.column('checkbox', width=40, minwidth=40, stretch=False)
-        self.tree.column('name', width=280, minwidth=150, stretch=False)
+        self.tree.column('checkbox', width=24, minwidth=24,stretch=False)
+        self.tree.column('name', width=400, minwidth=150, stretch=False)
         self.tree.column('size', width=100, minwidth=80, stretch=False)
         self.tree.column('nlink', width=70, minwidth=60, stretch=False)
-        self.tree.column('inode', width=100, minwidth=80, stretch=False)
+        self.tree.column('inode', width=60, minwidth=60, stretch=False)
         self.tree.column('mtime', width=160, minwidth=120, stretch=False)
         # 最后一列设置较大的固定宽度,不自动拉伸
-        self.tree.column('hardlink_paths', width=400, minwidth=200, stretch=False)
+        self.tree.column('hardlink_paths', width=490, minwidth=200, stretch=False)
         
         # 设置列标题
         self.tree.heading('checkbox', text='☑️', command=self._toggle_select_all)
-        self.tree.heading('name', text='名称 ▼', command=lambda: self._sort_by_column('name'))
+        self.tree.heading('name', text='名称 ▲', command=lambda: self._sort_by_column('name'))
         self.tree.heading('size', text='大小(M)', command=lambda: self._sort_by_column('size'))
         self.tree.heading('nlink', text='链接数', command=lambda: self._sort_by_column('nlink'))
         self.tree.heading('inode', text='inode', command=lambda: self._sort_by_column('inode'))
@@ -160,7 +160,7 @@ class FileList(ttk.Frame):
             
             for column in ['name', 'size', 'nlink', 'inode', 'mtime']:
                 if column == col:
-                    indicator = ' ▲' if self.sort_reverse else ' ▼'
+                    indicator = ' ▼' if self.sort_reverse else ' ▲'
                     self.tree.heading(column, text=self._get_column_title(column) + indicator)
                 else:
                     self.tree.heading(column, text=self._get_column_title(column))
@@ -277,6 +277,13 @@ class FileList(ttk.Frame):
     def _on_click(self, event):
         """单击事件"""
         region = self.tree.identify_region(event.x, event.y)
+        
+        # ← 新增: 点击空白处,取消选中
+        if region == 'nothing':
+            self.tree.selection_remove(self.tree.selection())
+            return
+        # ← 新增结束
+        
         if region != 'cell':
             return
         
