@@ -2,6 +2,7 @@
 Main application window (完整修复版)
 """
 import os
+import sys
 import tkinter as tk
 from tkinter import ttk, messagebox, simpledialog
 from ..core import AppLogger, SSHManager, FileManager, HardlinkDetector, CacheManager
@@ -400,10 +401,17 @@ class MainWindow:
         """显示简介信息，内容取自项目根目录的 README.md，支持基础 Markdown 渲染"""
         
         # 1. 读取 README.md 内容 (代码与之前一致)
-        current_file_path = os.path.abspath(__file__)
-        project_root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(current_file_path))))
-        readme_path = os.path.join(project_root, 'README.md')
-        
+        if getattr(sys, 'frozen', False):
+            # 运行在 PyInstaller 单文件模式下 (sys._MEIPASS 是临时文件夹的路径)
+            readme_path = os.path.join(sys._MEIPASS, 'README.md')
+        else:
+            # 运行在源码环境中 (使用相对路径计算)
+            # main_window.py 位于 .../src/hardlink_manager/gui/
+            current_file_path = os.path.abspath(__file__)
+            # 向上退四级找到项目根目录
+            project_root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(current_file_path))))
+            readme_path = os.path.join(project_root, 'README.md')
+            
         content = "无法找到 README.md 文件。"
         try:
             with open(readme_path, 'r', encoding='utf-8') as f:

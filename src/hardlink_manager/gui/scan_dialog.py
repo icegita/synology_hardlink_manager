@@ -165,7 +165,7 @@ class ScanDialog(tk.Toplevel):
         
         self.scan_path = "/volume1"
         self.min_size_mb = 300
-        self.output_path = "/volume1/Download/Temp/hardlinks_report.csv"
+        self.output_path = "/volume1/hardlinks_report.csv"
         
         self.is_scanning = False
         self.scan_thread = None

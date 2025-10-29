@@ -22,7 +22,7 @@ class ConfigManager:
             'save_password': 'false',
         },
         'Settings': {
-            'default_path': '/volume1/Media',
+            'default_path': '/volume1',
             'min_scan_size_mb': '300',
             'cache_timeout': '300',
             'exclude_system_folders': 'true',
