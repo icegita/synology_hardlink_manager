@@ -4,6 +4,7 @@ Hardlink detection and query (完整修复版 - 缓存机制+CSV编码)
 
 from typing import List, Tuple, Dict, Optional
 import base64
+import datetime
 
 
 class HardlinkDetector:
@@ -209,78 +210,161 @@ class HardlinkDetector:
             if excluded in path:
                 return True
         return False
-    
+    def _extract_share_root(self, target_dir: str) -> str:
+        """从路径中提取群晖共享文件夹的根目录 (e.g., /volume1/Media)"""
+        # 假设群晖路径结构为 /volumeX/ShareName/...
+        parts = target_dir.strip('/').split('/')
+        if len(parts) >= 2 and parts[0].startswith('volume'):
+            # 根目录为 /volumeX/ShareName
+            return f"/{parts[0]}/{parts[1]}"
+        # 如果不是标准结构，则返回 /volume1 作为保底
+        return "/volume1"
+
     def scan_directory(self, target_dir: str, min_size_mb: int = 300,
                       progress_callback=None) -> Tuple[bool, Dict, str]:
-        """全盘扫描硬链接"""
+        """扫描指定目录下的文件，并在其共享目录根目录中查询其所有硬链接路径。(修复统计计数)"""
         if not self.ssh.is_connected:
             return False, {}, "未连接到服务器"
         
         try:
-            if self.logger:
-                self.logger.info(f"开始全盘扫描(最小: {min_size_mb} MB)")
+            # 1. 确定扫描和搜索的根目录
+            search_root = self._extract_share_root(target_dir) # 例如 /volume1/Media
             
+            if self.logger:
+                self.logger.info(f"开始扫描目标目录: {target_dir}")
+                self.logger.info(f"硬链接搜索范围限定在: {search_root}")
+                self.logger.info(f"最小文件大小: {min_size_mb} MB")
+            
+            # 文件大小过滤逻辑 (>= N 字节)
             min_size_bytes = min_size_mb * 1024 * 1024
+            find_size_arg_bytes = max(0, min_size_bytes - 1)
+            
+            if self.logger:
+                self.logger.info(f"find 字节阈值: >= {min_size_bytes} 字节 (find -size +{find_size_arg_bytes}c)")
+
+            # --- 第一步：提取目标目录内所有符合条件的大文件 inode ---
             
             exclude_conditions = []
             for excluded in self.EXCLUDED_PATHS:
-                exclude_conditions.append(f"-path '{target_dir}{excluded}*' -prune -o")
-            
+                exclude_conditions.append(f"-path '{target_dir.rstrip('/')}{excluded}*' -prune -o")
             exclude_str = ' '.join(exclude_conditions)
             
-            cmd = (f"find '{target_dir}' -xdev {exclude_str} "
-                   f"-type f -size +{min_size_mb}M "
-                   f"-printf '%i|%s|%p\\n' 2>/dev/null")
+            # 仅扫描 target_dir 及其子目录，获取其所有大文件的 inode
+            cmd_get_inodes = (
+                f"find '{target_dir}' {exclude_str} "
+                f"-type f -size +{find_size_arg_bytes}c "
+                f"-printf '%i|%s|%p\\n' 2>/dev/null"
+            )
             
-            success, output, error = self.ssh.execute_command(cmd, timeout=600)
+            success, output, error = self.ssh.execute_command(cmd_get_inodes, timeout=300)
             
             if not success:
                 if self.logger:
-                    self.logger.error(f"扫描失败: {error}")
-                return False, {}, f"扫描失败:{error}"
+                    self.logger.error(f"第一步扫描失败: {error}")
+                return False, {}, f"第一步扫描失败:{error}"
             
-            inode_map = {}
             lines = output.strip().split('\n')
             
-            for i, line in enumerate(lines):
-                if not line:
-                    continue
-                
+            if not output.strip():
+                if self.logger:
+                    self.logger.warning("未找到任何满足条件的大文件。")
+                return True, {'total_files': 0, 'hardlinked_files': 0, 'inode_map': {}}, ""
+            
+            # 收集所有独特的 inode 号
+            unique_inodes = set()
+            for line in lines:
+                if not line: continue
                 parts = line.split('|', 2)
-                if len(parts) != 3:
+                if len(parts) != 3: continue
+                try:
+                    unique_inodes.add(int(parts[0]))
+                except ValueError:
                     continue
-                
-                inode_str, size_str, filepath = parts
+
+            # --- 第二步：在共享目录根目录中查询所有关联路径 ---
+            
+            inode_query = ' -o '.join([f'-inum {i}' for i in unique_inodes])
+            if not inode_query: 
+                return True, {'total_files': 0, 'hardlinked_files': 0, 'inode_map': {}}, ""
+
+            # 在 search_root 范围内，根据 inode 号查找所有关联路径
+            cmd_find_links = (
+                f"find '{search_root}' -xdev -type f \\( {inode_query} \\) "
+                f"-printf '%i|%s|%p\\n' 2>/dev/null"
+            )
+            
+            success, output_links, error_links = self.ssh.execute_command(cmd_find_links, timeout=300)
+            
+            if not success:
+                if self.logger:
+                    self.logger.error(f"第二步查询失败: {error_links}")
+                return False, {}, f"第二步查询失败:{error_links}"
+
+            # --- 第三步：整合结果与统计修复 ---
+            
+            inode_map = {}
+            all_link_lines = output_links.strip().split('\n')
+            
+            for line in all_link_lines:
+                if not line: continue
+                parts = line.split('|', 2)
+                if len(parts) != 3: continue
                 
                 try:
-                    inode = int(inode_str)
-                    size = int(size_str)
+                    inode = int(parts[0])
+                    size = int(parts[1])
+                    filepath = parts[2]
                     
                     if inode not in inode_map:
                         inode_map[inode] = []
                     
-                    inode_map[inode].append({
-                        'path': filepath,
-                        'size': size,
-                    })
+                    # 避免重复添加路径（如果 find 结果本身有重复）
+                    is_new_path = True
+                    for entry in inode_map[inode]:
+                        if entry['path'] == filepath:
+                            is_new_path = False
+                            break
                     
-                    if progress_callback and i % 10 == 0:
-                        progress_callback(i + 1, len(lines), filepath)
-                        
+                    if is_new_path:
+                        inode_map[inode].append({
+                            'path': filepath,
+                            'size': size,
+                        })
                 except ValueError:
                     continue
+
+            # 最终筛选：只保留包含源文件路径的 inode 组
+            final_inode_map = {}
+            target_dir_prefix = target_dir.rstrip('/') + '/'
             
-            total_files = sum(len(paths) for paths in inode_map.values())
-            hardlinked_files = sum(len(paths) for paths in inode_map.values() if len(paths) > 1)
+            source_file_count = 0
+            hardlinked_source_count = 0
+
+            for inode, file_list in inode_map.items():
+                is_source_file = False
+                
+                # 检查此 inode 组中是否有文件路径在 target_dir 内部
+                for file_info in file_list:
+                    if file_info['path'].startswith(target_dir_prefix):
+                        is_source_file = True
+                        break
+                
+                if is_source_file:
+                    final_inode_map[inode] = file_list
+                    source_file_count += 1
+                    if len(file_list) > 1:
+                        hardlinked_source_count += 1
             
+            # 使用修正后的统计结果
             result = {
-                'total_files': total_files,
-                'hardlinked_files': hardlinked_files,
-                'inode_map': inode_map,
+                'total_files': source_file_count,         # 8 个文件
+                'hardlinked_files': hardlinked_source_count, # 8 个有硬链接
+                'inode_map': final_inode_map,             
             }
             
             if self.logger:
-                self.logger.success(f"扫描完成: {total_files} 个文件, {hardlinked_files} 个有硬链接")
+                # 修复日志输出的统计结果
+                self.logger.success(f"扫描完成: {source_file_count} 个文件, {hardlinked_source_count} 个有硬链接")
             
             return True, result, ""
             
@@ -290,47 +374,124 @@ class HardlinkDetector:
                 self.logger.error(error_msg)
             return False, {}, error_msg
     
-    def export_scan_to_csv(self, scan_result: Dict, output_path: str) -> Tuple[bool, str]:
-        """导出扫描结果到CSV(UTF-8编码)"""
+    def export_scan_to_csv(self, scan_result: Dict, output_path: str, target_dir: str) -> Tuple[bool, str]:
+        """导出扫描结果到CSV(UTF-8编码，硬链接路径分列展示)"""
         if not self.ssh.is_connected:
             return False, "未连接到服务器"
         
+        target_dir_prefix = target_dir.rstrip('/') + '/' # 用于判断源路径
+
         try:
             inode_map = scan_result.get('inode_map', {})
             
-            # CSV头部带BOM标记,确保Excel正确识别UTF-8
-            csv_lines = ['\ufeff文件路径,硬链接数,inode号,文件大小(MB),所有关联路径']
-            
+            # 1. 预处理数据，找出最大的硬链接数 (决定需要的列数)
+            max_hardlink_count = 0
+            # 存储处理后的数据，方便后续统一生成CSV行
+            processed_data = [] 
+
             for inode, file_list in inode_map.items():
-                if len(file_list) > 1:
-                    for file_info in file_list:
-                        path = file_info['path']
-                        size_mb = file_info['size'] / (1024 * 1024)
-                        all_paths = ';'.join([f['path'] for f in file_list])
-                        
-                        csv_lines.append(
-                            f'"{path}",{len(file_list)},{inode},{size_mb:.2f},"{all_paths}"'
-                        )
-            
-            for inode, file_list in inode_map.items():
-                if len(file_list) == 1:
-                    file_info = file_list[0]
+                
+                # 找到 Source Path 和 Link Paths
+                source_path = None
+                link_paths = []
+                
+                # 遍历文件列表，区分源路径和非源路径
+                for file_info in file_list:
                     path = file_info['path']
-                    size_mb = file_info['size'] / (1024 * 1024)
-                    
-                    csv_lines.append(
-                        f'"{path}",1,{inode},{size_mb:.2f},"{path}"'
-                    )
+                    if path.startswith(target_dir_prefix):
+                        source_path = path # 找到源文件作为 CSV 行的主路径
+                    else:
+                        link_paths.append(path) # 非源路径作为关联路径
+
+                if not source_path:
+                    continue
+                
+                hardlink_count = len(file_list)
+                
+                # 记录最大的硬链接数 (减去源路径本身，得到额外的链接数)
+                num_link_columns = hardlink_count - 1
+                max_hardlink_count = max(max_hardlink_count, num_link_columns)
+                
+                file_size = file_list[0]['size']
+                size_mb = file_size / (1024 * 1024)
+
+                # 存储这组数据
+                processed_data.append({
+                    'is_hardlink_group': hardlink_count > 1,
+                    'source_path': source_path,
+                    'hardlink_count': hardlink_count,
+                    'inode': inode,
+                    'size_mb': size_mb,
+                    'link_paths': link_paths,
+                })
+
+            # 2. 动态构建 CSV 头部
+            header = ['文件路径', '硬链接数', 'inode号', '文件大小(MB)']
+            # 动态添加关联路径列
+            for i in range(1, max_hardlink_count + 1):
+                header.append(f'关联路径{i}')
+                
+            csv_lines = [','.join(header)]
+            
+            # 3. 填充 CSV 行数据，并按硬链接/单文件排序
+            hardlink_files_data = [] # 硬链接数 > 1 的文件列表
+            single_files_data = []   # 硬链接数 == 1 的文件列表
+
+            for data in processed_data:
+                # 基础列数据
+                csv_row = [
+                    f'"{data["source_path"]}"',
+                    str(data["hardlink_count"]),
+                    str(data["inode"]),
+                    f'"{data["size_mb"]:.2f} MB"',
+                ]
+                
+                # 填充动态关联路径列
+                for i in range(max_hardlink_count):
+                    if i < len(data['link_paths']):
+                        # 如果有路径，则用双引号包围
+                        csv_row.append(f'"{data["link_paths"][i]}"')
+                    else:
+                        # 否则留空，确保列数对齐
+                        csv_row.append('')
+                
+                # 转换为逗号分隔的字符串
+                csv_line_str = ','.join(csv_row)
+
+                if data['is_hardlink_group']:
+                    hardlink_files_data.append(csv_line_str)
+                else:
+                    single_files_data.append(csv_line_str)
+            
+            # 按参考代码的顺序，先硬链接，后普通文件
+            csv_lines.extend(hardlink_files_data)
+            csv_lines.extend(single_files_data)
             
             csv_content = '\n'.join(csv_lines)
             
-            # 使用echo命令并指定UTF-8编码写入
-            # 先将内容base64编码避免特殊字符问题
-            csv_bytes = csv_content.encode('utf-8')
-            csv_b64 = base64.b64encode(csv_bytes).decode('ascii')
+            # --- 远程写入 Base64 逻辑 (保持不变) ---
             
-            cmd = f"echo '{csv_b64}' | base64 -d > '{output_path}'"
+            timestamp = datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S')
+            # 不再使用 UTF-8 BOM，避免多次追加导致乱码问题，让用户在 Excel 中手动选择 UTF-8
+            # 但是由于您要求编码不变，我们保留上次修复时引入的BOM逻辑以兼容Excel首次打开
+            bom = '\ufeff' 
             
+            # 当目标文件已存在时，按你要求追加：先空一行，再一行时间戳，再写入新增内容
+            append_payload = f"\n{timestamp}\n{csv_content}"
+            
+            csv_bytes_new = (bom + csv_content).encode('utf-8')
+            csv_b64_new = base64.b64encode(csv_bytes_new).decode('ascii')
+            
+            csv_bytes_append = append_payload.encode('utf-8')
+            csv_b64_append = base64.b64encode(csv_bytes_append).decode('ascii')
+
+            # 远端判断并执行：若文件存在则追加(不带BOM)，否则新建(带BOM)
+            cmd = (
+                f"if [ -f '{output_path}' ]; then "
+                f"echo '{csv_b64_append}' | base64 -d >> '{output_path}'; "
+                f"else echo '{csv_b64_new}' | base64 -d > '{output_path}'; fi"
+            )
+
             success, output, error = self.ssh.execute_command(cmd)
             
             if not success:

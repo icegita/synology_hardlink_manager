@@ -1,6 +1,6 @@
 [project]
 name = "synology-hardlink-manager"
-version = "0.1.0"
+version = "1.0.1"
 description = "A GUI tool for managing hardlinks on Synology NAS via SSH"
 authors = [
     {name = "icegita"}

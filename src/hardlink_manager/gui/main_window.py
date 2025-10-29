@@ -1,7 +1,7 @@
 """
 Main application window (完整修复版)
 """
-
+import os
 import tkinter as tk
 from tkinter import ttk, messagebox, simpledialog
 from ..core import AppLogger, SSHManager, FileManager, HardlinkDetector, CacheManager
@@ -15,6 +15,9 @@ from .log_panel import LogPanel
 from .context_menu import ContextMenu
 from .hardlink_detail_dialog import HardlinkDetailDialog
 from .scan_dialog import ScanDialog
+from .rename_dialog import RenameDialog 
+from .new_folder_dialog import NewFolderDialog
+from ..utils.version_info import APP_NAME, VERSION_MAJOR_MINOR, AUTHOR,FULL_VERSION
 
 
 class MainWindow:
@@ -22,8 +25,9 @@ class MainWindow:
     
     def __init__(self):
         self.root = tk.Tk()
-        self.root.title("Synology Hardlink Manager")
-        
+        new_title = f"{APP_NAME} -v{VERSION_MAJOR_MINOR} -by {AUTHOR}"
+        self.root.title(new_title)
+
         # 初始化核心组件
         self.logger = AppLogger(max_logs=500)
         self.config = ConfigManager()
@@ -38,7 +42,8 @@ class MainWindow:
         
         # 初始化主题管理器
         self.theme_manager = ThemeManager(self.root)
-        
+        self._set_global_styles()
+
         # 先初始化为None
         self.file_list = None
         self.toolbar = None
@@ -102,9 +107,12 @@ class MainWindow:
         menubar.add_cascade(label="工具", menu=tools_menu)
         
         help_menu = tk.Menu(menubar, tearoff=0)
-        help_menu.add_command(label="关于", command=self._show_about)
         menubar.add_cascade(label="帮助", menu=help_menu)
-        
+        help_menu.add_command(label="简介", command=self._show_introduction)
+        help_menu.add_separator()
+        help_menu.add_command(label="关于", command=self._show_version_info)
+       
+       
         self.root.config(menu=menubar)
     
     def _create_widgets(self):
@@ -184,7 +192,10 @@ class MainWindow:
         
         self.log_panel.pack(side='top', fill='x', padx=5, pady=(5, 0))
         self.status_bar.pack(side='bottom', fill='x', pady=(5, 0))
-    
+
+    def _auto_connect(self):
+        # 修正: 保持只显示连接对话框的逻辑，将初始日志加载移动到 _setup_layout
+        self._show_connection_dialog()
     def _set_paned_minsize(self):
         try:
             self.main_paned.paneconfig(self.directory_tree, minsize=150)
@@ -373,16 +384,195 @@ class MainWindow:
         if self.log_panel:
             self.log_panel.apply_theme(theme_name, theme_colors)
     
-    def _show_about(self):
+    def _show_version_info(self):
+        """显示简洁版本信息 (原"关于"功能)"""
+        
         about_text = (
-            "Synology Hardlink Manager\n"
-            "版本: 0.1.2\n\n"
+            f"{APP_NAME}\n"
+            f"版本: {FULL_VERSION}\n\n" 
             "一个用于管理群晖NAS硬链接的GUI工具\n\n"
-            "作者: icegita\n"
+            f"作者: {AUTHOR}\n"
             "Python 版本: 3.9+"
         )
         messagebox.showinfo("关于", about_text, parent=self.root)
-    
+
+    def _show_introduction(self):
+        """显示简介信息，内容取自项目根目录的 README.md，支持基础 Markdown 渲染"""
+        
+        # 1. 读取 README.md 内容 (代码与之前一致)
+        current_file_path = os.path.abspath(__file__)
+        project_root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(current_file_path))))
+        readme_path = os.path.join(project_root, 'README.md')
+        
+        content = "无法找到 README.md 文件。"
+        try:
+            with open(readme_path, 'r', encoding='utf-8') as f:
+                content = f.read()
+        except Exception as e:
+            if self.logger:
+                self.logger.error(f"读取 README.md 失败: {e}")
+            content = f"读取 README.md 失败:\n{e}"
+
+        # 2. 创建 Toplevel 窗口 (代码与之前一致)
+        about_win = tk.Toplevel(self.root)
+        about_win.title("简介")
+        about_win.transient(self.root)
+        about_win.geometry("800x600") 
+        about_win.maxsize(width=1000, height=800)
+
+        main_frame = ttk.Frame(about_win, padding="10")
+        main_frame.pack(fill=tk.BOTH, expand=True)
+
+        # 滚动条
+        scrollbar = ttk.Scrollbar(main_frame)
+        scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
+        
+        # 文本框及样式设置
+        style = ttk.Style(self.root)
+        text_fg = style.lookup('TLabel', 'foreground')
+        text_bg = style.lookup('TFrame', 'background')
+        
+        # ⚠️ 关键修复：确保 tk.Text 对象被正确赋值给 text_widget 变量
+        text_widget = tk.Text(
+            main_frame, 
+            wrap=tk.WORD, 
+            yscrollcommand=scrollbar.set, 
+            background=text_bg,         
+            foreground=text_fg,         
+            insertbackground=text_fg,   
+            borderwidth=0,
+            highlightthickness=0
+        )
+        
+        # 3. 核心：定义 Markdown 渲染标签 (此处开始使用 text_widget)
+        text_widget.tag_configure('h1', font=('Arial', 18, 'bold'), foreground='#2063CC')
+        text_widget.tag_configure('h2', font=('Arial', 14, 'bold'), foreground=text_fg)
+        text_widget.tag_configure('h3', font=('Arial', 12, 'bold'), foreground=text_fg)
+        
+        # 代码块样式 (通常使用等宽字体和不同的背景色)
+        code_bg = '#F0F0F0' if text_bg.lower() not in ('black', '#000000') else '#2B2B2B' # 根据主题选择浅/深色背景
+        code_fg = 'black' if text_bg.lower() not in ('black', '#000000') else 'white'
+        text_widget.tag_configure('code_block', font=('Courier New', 10), background=code_bg, foreground=code_fg)
+        
+        # 列表样式 (缩进)
+        text_widget.tag_configure('list', lmargin1=20, lmargin2=40) 
+        
+        # 水平分割线样式
+        text_widget.tag_configure('hr', foreground='#AAAAAA', justify='center', offset=-5)
+        
+        # 4. 核心：调用 Markdown 解析方法
+        self._insert_markdown_content(text_widget, content)
+        
+        text_widget.config(state=tk.DISABLED) 
+        text_widget.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        scrollbar.config(command=text_widget.yview)
+
+        # 5. 居中窗口 (代码与之前一致)
+        about_win.update_idletasks()
+        width = about_win.winfo_width()
+        height = about_win.winfo_height()
+        screen_width = about_win.winfo_screenwidth()
+        screen_height = about_win.winfo_screenheight()
+        
+        x = (screen_width // 2) - (width // 2)
+        y_center = (screen_height // 2) - (height // 2)
+        y = y_center - 100
+        y = max(0, y)
+        about_win.geometry(f'+{x}+{y}') 
+        
+        about_win.grab_set() 
+        self.root.wait_window(about_win)
+
+
+    def _insert_markdown_content(self, text_widget: tk.Text, markdown_text: str):
+        """解析简单的 Markdown 标记并应用 Tkinter 标签"""
+        
+        # 状态机：处理多行代码块
+        in_code_block = False
+        
+        for line in markdown_text.splitlines():
+            original_line = line.strip()
+            
+            # --- 状态机：代码块处理 ---
+            if original_line.startswith('```'):
+                in_code_block = not in_code_block
+                # 代码块分隔符后添加空行
+                text_widget.insert(tk.END, '\n')
+                continue
+            
+            if in_code_block:
+                # 插入代码块内容，保持原始缩进
+                text_widget.insert(tk.END, line + '\n', 'code_block')
+                continue
+            # --- 代码块处理结束 ---
+
+            # --- 行级标记解析 ---
+            line_tags = [] 
+            line_to_process = original_line
+            
+            # 标题 (H1, H2, H3)
+            if original_line.startswith('### '):
+                line_to_process = original_line.lstrip('### ')
+                line_tags = ['h3']
+            elif original_line.startswith('## '):
+                line_to_process = original_line.lstrip('## ')
+                line_tags = ['h2']
+            elif original_line.startswith('# '):
+                line_to_process = original_line.lstrip('# ')
+                line_tags = ['h1']
+            
+            # 水平分割线 (--- 或 ***)
+            elif original_line in ['---', '***']:
+                # 插入一条短线作为分割线
+                text_widget.insert(tk.END, '—' * 40 + '\n', 'hr') 
+                text_widget.insert(tk.END, '\n', 'normal')
+                continue # 跳过其他处理
+            
+            # 列表 (简单处理)
+            elif original_line.startswith(('-', '+', '*')):
+                line_to_process = '  • ' + original_line.lstrip('-+*').strip()
+                line_tags = ['list']
+            elif original_line and original_line[0].isdigit() and original_line[1:3] in ['. ', '.']:
+                line_to_process = '  ' + original_line
+                line_tags = ['list']
+            
+            # 空行
+            elif not original_line:
+                text_widget.insert(tk.END, '\n', 'normal')
+                continue
+            
+            # --- 行内标记解析 (粗体) ---
+            
+            if '**' in line_to_process:
+                parts = line_to_process.split('**')
+                for i, part in enumerate(parts):
+                    
+                    current_tags = list(line_tags) # 继承行级标签
+                    if i % 2 == 1:
+                        # 奇数部分是粗体内容
+                        current_tags.append('bold')
+                    elif not current_tags:
+                         # 偶数部分（普通文本），且行级标签为空，则应用 'normal'
+                        current_tags.append('normal')
+                        
+                    # 插入文本
+                    text_widget.insert(tk.END, part, tuple(current_tags))
+                
+                # 行结束
+                text_widget.insert(tk.END, '\n')
+            
+            # 没有粗体标记，直接插入整行
+            else:
+                final_tags = list(line_tags)
+                if not final_tags:
+                    final_tags.append('normal')
+                    
+                text_widget.insert(tk.END, line_to_process, tuple(final_tags))
+                text_widget.insert(tk.END, '\n')
+            
+            # 确保标题后有空行
+            if any(tag in final_tags for tag in ['h1', 'h2', 'h3']):
+                text_widget.insert(tk.END, '\n', 'normal')
     def _on_closing(self):
         self.config.set('UI', 'window_width', str(self.root.winfo_width()))
         self.config.set('UI', 'window_height', str(self.root.winfo_height()))
@@ -613,12 +803,18 @@ class MainWindow:
         file_info = selected_files[0]
         old_name = file_info['name']
         
-        new_name = simpledialog.askstring(
-            "重命名",
-            f"请输入新名称:",
-            initialvalue=old_name,
-            parent=self.root
+        # 导入自定义对话框（确保在文件顶部导入了 RenameDialog）
+        # from .rename_dialog import RenameDialog  <-- 确保这一行在 main_window.py 顶部
+        
+        dialog = RenameDialog(
+            parent=self.root,
+            title="重命名",
+            prompt="请输入新名称",
+            initial_value=old_name
         )
+        
+        # 使用自定义对话框的 show 方法获取结果
+        new_name = dialog.show()
         
         if not new_name or new_name == old_name:
             return
@@ -631,19 +827,29 @@ class MainWindow:
             messagebox.showerror("错误", message, parent=self.root)
     
     def _new_folder(self):
-        if not self.toolbar:
+        """创建新文件夹"""
+        if not self.ssh.is_connected:
+            messagebox.showwarning("警告", "请先连接到服务器", parent=self.root)
+            return
+        
+        if not self.toolbar or not self.file_manager:
             return
             
         current_path = self.toolbar.get_current_path()
         if not current_path:
-            self.logger.error("无法确定当前路径")
             return
+            
+        # ❌ 原来的 simpledialog 调用被替换
+        # folder_name = simpledialog.askstring("新建文件夹", "请输入文件夹名称", parent=self.root)
         
-        folder_name = simpledialog.askstring(
-            "新建文件夹",
-            "请输入文件夹名称:",
-            parent=self.root
+        # ✅ 使用自定义的对话框 (样式兼容，居中)
+        dialog = NewFolderDialog(
+            parent=self.root,
+            title="新建文件夹",
+            prompt=f"当前路径：{current_path}\n请输入新文件夹名称:",
+            initial_value="新文件夹"
         )
+        folder_name = dialog.show()
         
         if not folder_name:
             return
@@ -679,5 +885,38 @@ class MainWindow:
         self.logger.info("打开扫描硬链接对话框")
         dialog = ScanDialog(self.root, self.hardlink_detector, self.logger)
     
+    def _set_global_styles(self):
+        """设置影响全局控件的样式，通过增大TEntry宽度来拉伸simpledialog"""
+        try:
+            # 获取 Style 对象
+            style = ttk.Style(self.root)
+            
+            # 关键修复：设置所有 ttk.Entry 控件的宽度为 60 字符。
+            # 这会强制 simpledialog 内部的输入框变宽。
+            style.configure('TEntry', width=160) 
+            
+            if self.logger:
+                self.logger.info("已应用全局样式")
+
+        except Exception as e:
+            # 如果样式设置失败，记录日志但不中断程序
+            if self.logger:
+                self.logger.warning(f"设置全局样式失败: {e}")
+
     def run(self):
+        """
+        启动主窗口应用程序 (FIX: 修正拼写错误)
+        """
+        # 1. 强制更新几何体 (确保所有组件 Pack/Grid 布局计算完毕)
+        self.root.update() 
+        
+        # 2. 启动 LogPanel 的核心操作
+        if hasattr(self, 'log_panel'):
+            # FIX: 错误地调用了 self.log_text，应改为 self.log_panel
+            self.log_panel.start_log_operations() 
+
+        # 3. 再次更新几何体 (确保日志写入的内容被立即绘制)
+        self.root.update() 
+
+        # 4. 进入主循环
         self.root.mainloop()

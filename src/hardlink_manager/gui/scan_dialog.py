@@ -395,7 +395,7 @@ class ScanDialog(tk.Toplevel):
             if success:
                 self.scan_result = result
                 
-                success_export, message = self.detector.export_scan_to_csv(result, output_path)
+                success_export, message = self.detector.export_scan_to_csv(result, output_path, scan_path)
                 
                 if success_export:
                     self.after(0, lambda: self._scan_completed(result))
@@ -405,7 +405,7 @@ class ScanDialog(tk.Toplevel):
                 self.after(0, lambda: self._scan_failed(error))
                 
         except Exception as e:
-            self.after(0, lambda: self._scan_failed(str(e)))
+            self.after(0, lambda error_message=str(e): self._scan_failed(error_message))
     
     def _scan_completed(self, result):
         """扫描完成"""
@@ -428,8 +428,17 @@ class ScanDialog(tk.Toplevel):
         if self.logger:
             self.logger.success(f"扫描完成: {total_files} 个文件, {hardlinked_files} 个有硬链接")
         
+        # 按钮与输入控件状态恢复 —— 允许用户继续进行新的扫描（无需重新打开对话框）
         self.cancel_btn.state(['disabled'])
         self.close_btn.state(['!disabled'])
+        self.confirm_btn.state(['!disabled'])
+        
+        # 恢复输入项
+        for widget in [self.path_entry, self.size_entry, self.output_entry]:
+            widget.config(state='normal')
+        
+        # （可选）重置内存的结果以避免误用
+        self.scan_result = None
         
         messagebox.showinfo(
             "扫描完成",
@@ -439,6 +448,7 @@ class ScanDialog(tk.Toplevel):
             f"CSV报告已保存到:\n{self.output_entry.get()}",
             parent=self
         )
+
     
     def _scan_failed(self, error):
         """扫描失败"""
